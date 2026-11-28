@@ -1307,19 +1307,6 @@
     }
 
     // ── EXCEL HUB MODAL ──
-    function getMonthOptions() {
-        const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-        const curYear = new Date().getFullYear();
-        const opts = ['<option value="">-- Select Month --</option>'];
-        for (let y = curYear + 1; y >= curYear - 2; y--) {
-            months.forEach((m, idx) => {
-                const val = y + '-' + String(idx + 1).padStart(2, '0');
-                opts.push('<option value="' + val + '">' + m + ' ' + y + '</option>');
-            });
-        }
-        return opts.join('');
-    }
-
     function getFilterDates() {
         const fromInp = document.getElementById('excel-filter-from-date');
         const toInp = document.getElementById('excel-filter-to-date');
@@ -1371,7 +1358,7 @@
                             <button id="excel-quick-all" type="button" style="background:#fff; border:1px solid #d6d3d1; color:#57534e; border-radius:6px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">All Data</button>
                         </div>
                     </div>
-                    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
+                    <div style="display:flex; gap:8px; align-items:center;">
                         <div style="flex:1;">
                             <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">From Date (થી)</label>
                             <input id="excel-filter-from-date" type="date" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
@@ -1380,21 +1367,6 @@
                         <div style="flex:1;">
                             <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">To Date (સુધી)</label>
                             <input id="excel-filter-to-date" type="date" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
-                        </div>
-                    </div>
-                    <div style="display:flex; gap:8px; align-items:center;">
-                        <div style="flex:1;">
-                            <label style="font-size:10.5px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">Quick From Month</label>
-                            <select id="excel-filter-from-month" style="width:100%; padding:5px 6px; border:1px solid #d6d3d1; border-radius:7px; font-size:12px; font-weight:600; background:#fff; cursor:pointer;">
-                                ${getMonthOptions()}
-                            </select>
-                        </div>
-                        <div style="font-size:13px; font-weight:800; color:#a8a29e; padding-top:12px;">→</div>
-                        <div style="flex:1;">
-                            <label style="font-size:10.5px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">Quick To Month</label>
-                            <select id="excel-filter-to-month" style="width:100%; padding:5px 6px; border:1px solid #d6d3d1; border-radius:7px; font-size:12px; font-weight:600; background:#fff; cursor:pointer;">
-                                ${getMonthOptions()}
-                            </select>
                         </div>
                     </div>
                     <div id="excel-filter-info" style="font-size:11.5px; color:#166534; font-weight:600; margin-top:7px; text-align:center;"></div>
@@ -1419,10 +1391,6 @@
                         📈 Open in Microsoft Excel
                     </button>
                     ` : ''}
-
-                    <button id="excel-btn-sync" type="button" style="background:#f8fafc; color:#475569; border:1.5px solid #cbd5e1; border-radius:12px; padding:10px 16px; font-size:13.5px; font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
-                        🔄 Force Sync Now
-                    </button>
                 </div>
 
                 <div style="margin-top:14px; font-size:12px; color:#64748b; text-align:center;">
@@ -1435,8 +1403,6 @@
 
         const fromDateEl = document.getElementById('excel-filter-from-date');
         const toDateEl = document.getElementById('excel-filter-to-date');
-        const fromMonEl = document.getElementById('excel-filter-from-month');
-        const toMonEl = document.getElementById('excel-filter-to-month');
 
         function updateFilterInfo() {
             const info = document.getElementById('excel-filter-info');
@@ -1452,43 +1418,19 @@
             }
         }
 
-        fromMonEl?.addEventListener('change', () => {
-            if (fromMonEl.value && fromDateEl) {
-                fromDateEl.value = fromMonEl.value + '-01';
-            }
-            updateFilterInfo();
-        });
-        toMonEl?.addEventListener('change', () => {
-            if (toMonEl.value && toDateEl) {
-                const [y, m] = toMonEl.value.split('-').map(Number);
-                const lastDay = new Date(y, m, 0).getDate();
-                toDateEl.value = toMonEl.value + '-' + String(lastDay).padStart(2, '0');
-            }
-            updateFilterInfo();
-        });
-        fromDateEl?.addEventListener('change', () => {
-            if (fromMonEl) fromMonEl.value = '';
-            updateFilterInfo();
-        });
-        toDateEl?.addEventListener('change', () => {
-            if (toMonEl) toMonEl.value = '';
-            updateFilterInfo();
-        });
+        fromDateEl?.addEventListener('change', updateFilterInfo);
+        toDateEl?.addEventListener('change', updateFilterInfo);
         document.getElementById('excel-quick-thismonth')?.addEventListener('click', () => {
             const now = new Date();
             const ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
             const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
             if (fromDateEl) fromDateEl.value = ym + '-01';
             if (toDateEl) toDateEl.value = ym + '-' + String(lastDay).padStart(2, '0');
-            if (fromMonEl) fromMonEl.value = ym;
-            if (toMonEl) toMonEl.value = ym;
             updateFilterInfo();
         });
         document.getElementById('excel-quick-all')?.addEventListener('click', () => {
             if (fromDateEl) fromDateEl.value = '';
             if (toDateEl) toDateEl.value = '';
-            if (fromMonEl) fromMonEl.value = '';
-            if (toMonEl) toMonEl.value = '';
             updateFilterInfo();
         });
         updateFilterInfo();
@@ -1511,11 +1453,6 @@
         document.getElementById('excel-btn-openfile')?.addEventListener('click', async () => {
             closeExcelModal();
             await AppAPI.openExcelFile();
-        });
-
-        document.getElementById('excel-btn-sync')?.addEventListener('click', async () => {
-            closeExcelModal();
-            await AppAPI.syncExcelNow();
         });
     }
 
