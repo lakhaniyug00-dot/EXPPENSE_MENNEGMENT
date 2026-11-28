@@ -892,37 +892,26 @@
 
             let downloaded = false;
 
-            // When filter is active, skip server download and use client-side so we can filter
-            if (!dateFilter) {
-                // 1. Try server download endpoint (all data)
-                try {
-                    const token = getToken();
-                    const url = (API_BASE || '') + '/api/excel/download?username=' + encodeURIComponent(u) + (token ? '&token=' + encodeURIComponent(token) : '');
-                    const res = await fetch(url, { headers: getHeaders() });
-                    if (res.ok) {
-                        const blob = await res.blob();
-                        const dlUrl = window.URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = dlUrl;
-                        a.download = `Expense_Management_${u}.xlsx`;
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        setTimeout(() => window.URL.revokeObjectURL(dlUrl), 2000);
-                        downloaded = true;
-                        this.updateStatusBadge('synced');
-                        showNotificationToast('✅ Excel Downloaded! (Expense_Management_' + u + '.xlsx)');
-                        return true;
-                    }
-                } catch (err) {
-                    console.warn('[Server Excel download error, trying client-side export]', err);
-                }
-            }
-
-            // 2. Client-side export (with optional date filter)
+            // 1. Client-side export (preferred when SheetJS is loaded: includes full localStorage + cloud data, Khata Book, and exact date filtering)
             if (window.XLSX) {
                 try {
                     const dataMap = collectUserDataMap(u);
+                    // Also merge latest cloud keys if backend is online so nothing from other devices is missed
+                    if (isBackendActive && isDbConnected) {
+                        try {
+                            const res = await fetch(API_BASE + '/api/data/' + encodeURIComponent(u), { headers: getHeaders() });
+                            if (res.ok) {
+                                const json = await res.json();
+                                if (json && json.success && json.data) {
+                                    Object.keys(json.data).forEach(k => {
+                                        if (!(k in dataMap)) {
+                                            dataMap[k] = json.data[k];
+                                        }
+                                    });
+                                }
+                            }
+                        } catch (syncErr) { }
+                    }
                     const wb = buildClientSideWorkbook(dataMap, dateFilter);
                     const suffix = dateFilter ? '_' + (dateFilter.fromVal || 'all') + '_to_' + (dateFilter.toVal || 'all') : '';
                     window.XLSX.writeFile(wb, `Expense_Management_${u}${suffix}.xlsx`);
@@ -931,8 +920,37 @@
                     showNotificationToast('✅ Excel Generated & Downloaded!' + filterLabel);
                     return true;
                 } catch (e2) {
-                    console.error('[Client-side Excel export failed]', e2);
+                    console.error('[Client-side Excel export failed, trying server endpoint]', e2);
                 }
+            }
+
+            // 2. Server download endpoint fallback
+            try {
+                const token = getToken();
+                let url = (API_BASE || '') + '/api/excel/download?username=' + encodeURIComponent(u) + (token ? '&token=' + encodeURIComponent(token) : '');
+                if (dateFilter) {
+                    if (dateFilter.fromVal) url += '&from=' + encodeURIComponent(dateFilter.fromVal);
+                    if (dateFilter.toVal) url += '&to=' + encodeURIComponent(dateFilter.toVal);
+                }
+                const res = await fetch(url, { headers: getHeaders() });
+                if (res.ok) {
+                    const blob = await res.blob();
+                    const dlUrl = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = dlUrl;
+                    const suffix = dateFilter ? '_' + (dateFilter.fromVal || 'all') + '_to_' + (dateFilter.toVal || 'all') : '';
+                    a.download = `Expense_Management_${u}${suffix}.xlsx`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => window.URL.revokeObjectURL(dlUrl), 2000);
+                    downloaded = true;
+                    this.updateStatusBadge('synced');
+                    showNotificationToast('✅ Excel Downloaded! (' + a.download + ')');
+                    return true;
+                }
+            } catch (err) {
+                console.warn('[Server Excel download error]', err);
             }
 
             if (!downloaded) {
@@ -1012,30 +1030,57 @@
         }
     };
 
-    // ── CLIENT-SIDE EXCEL COMPILATION (Fallback) ──
+    // ── CLIENT-SIDE EXCEL COMPILATION ──
+    function parseVal(v) {
+        if (typeof v !== 'string') return v;
+        const t = v.trim();
+        if (!t || (t[0] !== '{' && t[0] !== '[')) return v;
+        try { return JSON.parse(t); } catch (e) { return v; }
+    }
+
+    function normalizeDateIso(dateStr) {
+        if (!dateStr) return '';
+        const s = String(dateStr).trim();
+        let m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+        if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+        m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+        if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+        m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2})$/);
+        if (m) return `20${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+        return '';
+    }
+
+    function compareDateAsc(a, b) {
+        const ia = normalizeDateIso(a);
+        const ib = normalizeDateIso(b);
+        if (!ia && !ib) return 0;
+        if (!ia) return 1;
+        if (!ib) return -1;
+        return ia.localeCompare(ib);
+    }
+
     function collectUserDataMap(username) {
         const u = (username || getActiveUser() || 'valam').trim().toLowerCase();
         const dataMap = {};
-        const prefix = `${u}:`;
+        const prefix = `u:${u}:`;
 
-        for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (!key) continue;
-
-            let cleanKey = null;
-            if (key.startsWith(prefix)) {
-                cleanKey = key.slice(prefix.length);
-            } else if (u === 'valam' && (key.startsWith('khata:') || key.startsWith('khata_'))) {
-                cleanKey = key;
-            }
-
-            if (cleanKey) {
-                try {
-                    dataMap[cleanKey] = JSON.parse(localStorage.getItem(key));
-                } catch (e) {
-                    dataMap[cleanKey] = localStorage.getItem(key);
+        // First pass: legacy unscoped keys (for 'valam')
+        if (u === 'valam') {
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (!key) continue;
+                if (key.startsWith('khata:') || key.startsWith('khata_') || key.startsWith('accounting_')) {
+                    dataMap[key] = parseVal(localStorage.getItem(key));
                 }
             }
+        }
+
+        // Second pass: user-scoped keys (u:<user>:<key>) take priority
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key || !key.startsWith(prefix)) continue;
+            const cleanKey = key.slice(prefix.length);
+            dataMap[cleanKey] = parseVal(localStorage.getItem(key));
         }
         return dataMap;
     }
@@ -1044,17 +1089,22 @@
         if (!window.XLSX) throw new Error('XLSX library not loaded');
         const XLSX = window.XLSX;
         const wb = XLSX.utils.book_new();
+        const filter = dateFilter && (dateFilter.fromVal || dateFilter.toVal)
+            ? { from: dateFilter.fromVal || '', to: dateFilter.toVal || '' }
+            : null;
 
-        // 1. Rojmel
+        // 1. Rojmel (Daily) - Date-wise
         const rojmelRows = [];
-        const dayKeys = Object.keys(dataMap).filter(k => k.startsWith('khata:day:')).sort((a, b) => b.localeCompare(a));
+        const dayKeys = Object.keys(dataMap).filter(k => k.startsWith('khata:day:')).sort((a, b) => a.localeCompare(b));
         dayKeys.forEach(k => {
             const dateStr = k.replace('khata:day:', '');
-            if (!isDateInRange(dateStr, dateFilter)) return;
-            const day = dataMap[k] || {};
+            if (!isDateInRange(dateStr, filter)) return;
+            const day = parseVal(dataMap[k]);
+            if (!day || typeof day !== 'object') return;
+            const normDate = normalizeDateIso(dateStr) || dateStr;
             (day.income || []).forEach(e => {
                 rojmelRows.push({
-                    'Date': dateStr, 'Type': 'Aavak (Income)', 'Name': (e.name || '').trim(),
+                    'Date': normDate, 'Type': 'Aavak (Income)', 'Name': (e.name || '').trim(),
                     'Category': (e.category || '').trim(), 'Sub Category (Master)': (e.master || '').trim(),
                     'Amount (₹)': Number(e.amount) || 0, 'Note': (e.note || '').trim(),
                     'Pagar Type': (e.fixedLabel || e.pagarType || '').trim()
@@ -1062,41 +1112,71 @@
             });
             (day.expense || []).forEach(e => {
                 rojmelRows.push({
-                    'Date': dateStr, 'Type': 'Javak (Expense)', 'Name': (e.name || '').trim(),
+                    'Date': normDate, 'Type': 'Javak (Expense)', 'Name': (e.name || '').trim(),
                     'Category': (e.category || '').trim(), 'Sub Category (Master)': (e.master || '').trim(),
                     'Amount (₹)': Number(e.amount) || 0, 'Note': (e.note || '').trim(),
                     'Pagar Type': (e.fixedLabel || e.pagarType || '').trim()
                 });
             });
         });
+        rojmelRows.sort((a, b) => compareDateAsc(a['Date'], b['Date']));
         const wsRojmel = XLSX.utils.json_to_sheet(rojmelRows.length ? rojmelRows : [{ 'Info': 'No Rojmel entries' }]);
         XLSX.utils.book_append_sheet(wb, wsRojmel, 'Rojmel (Daily)');
 
-        // 2. Khata Book
+        // 2. Khata Book - All accounts (accounts + masters + daily names + khata:acc:*), Date-wise
         const khataRows = [];
-        const accounts = Array.isArray(dataMap['khata:accounts']) ? dataMap['khata:accounts'] : [];
-        const accountNames = new Set();
-        accounts.forEach(a => { if (a && a.name && a.name.trim()) accountNames.add(a.name.trim()); });
-        if (Array.isArray(dataMap['khata:master_entries'])) {
-            dataMap['khata:master_entries'].forEach(m => { if (m && m.name && m.name.trim()) accountNames.add(m.name.trim()); });
-        }
+        const rawAccounts = parseVal(dataMap['khata:accounts']);
+        const accounts = Array.isArray(rawAccounts) ? rawAccounts : [];
+        const rawMasters = parseVal(dataMap['khata:master_entries']);
+        const mastersList = Array.isArray(rawMasters) ? rawMasters : [];
+
+        const accountMap = new Map();
+        const ensureAccount = (name, id) => {
+            const clean = String(name || '').trim();
+            if (!clean) return null;
+            const lower = clean.toLowerCase();
+            if (!accountMap.has(lower)) {
+                accountMap.set(lower, { name: clean, ids: new Set(['auto:' + lower]) });
+            }
+            const entry = accountMap.get(lower);
+            if (id) entry.ids.add(String(id));
+            return entry;
+        };
+
+        accounts.forEach(a => { if (a && a.name) ensureAccount(a.name, a.id); });
+        mastersList.forEach(m => { if (m && m.name) ensureAccount(m.name); });
+        dayKeys.forEach(k => {
+            const day = parseVal(dataMap[k]);
+            if (!day || typeof day !== 'object') return;
+            (day.income || []).forEach(e => { if (e && e.name) ensureAccount(e.name); });
+            (day.expense || []).forEach(e => { if (e && e.name) ensureAccount(e.name); });
+        });
         Object.keys(dataMap).forEach(k => {
-            if (k.startsWith('khata:acc:')) {
-                const accId = k.replace('khata:acc:', '');
-                const acc = accounts.find(a => a.id === accId);
-                if (acc && acc.name) accountNames.add(acc.name.trim());
+            if (!k.startsWith('khata:acc:')) return;
+            const accId = k.slice('khata:acc:'.length);
+            const acc = accounts.find(a => a && String(a.id) === accId);
+            if (acc && acc.name) {
+                ensureAccount(acc.name, accId);
+            } else if (accId.startsWith('auto:')) {
+                ensureAccount(accId.slice(5), accId);
+            } else {
+                ensureAccount(accId, accId);
             }
         });
-        Array.from(accountNames).sort((a, b) => a.localeCompare(b)).forEach(accName => {
+
+        Array.from(accountMap.values()).sort((a, b) => a.name.localeCompare(b.name)).forEach(accInfo => {
+            const accName = accInfo.name;
             const lower = accName.toLowerCase();
             dayKeys.forEach(k => {
                 const dateStr = k.replace('khata:day:', '');
-                if (!isDateInRange(dateStr, dateFilter)) return;
-                const day = dataMap[k] || {};
+                if (!isDateInRange(dateStr, filter)) return;
+                const day = parseVal(dataMap[k]);
+                if (!day || typeof day !== 'object') return;
+                const normDate = normalizeDateIso(dateStr) || dateStr;
                 (day.income || []).forEach(e => {
                     if ((e.name || '').trim().toLowerCase() === lower) {
                         khataRows.push({
-                            'Account Name': accName, 'Date': dateStr, 'Type': 'Aavak (Income)',
+                            'Date': normDate, 'Account Name': accName, 'Type': 'Aavak (Income)',
                             'Aavak (₹)': Number(e.amount) || 0, 'Javak (₹)': 0,
                             'Note': (e.note || '').trim(), 'Sub Category': (e.master || e.category || '').trim(), 'Source': 'Rojmel Daily'
                         });
@@ -1105,48 +1185,73 @@
                 (day.expense || []).forEach(e => {
                     if ((e.name || '').trim().toLowerCase() === lower) {
                         khataRows.push({
-                            'Account Name': accName, 'Date': dateStr, 'Type': 'Javak (Expense)',
+                            'Date': normDate, 'Account Name': accName, 'Type': 'Javak (Expense)',
                             'Aavak (₹)': 0, 'Javak (₹)': Number(e.amount) || 0,
                             'Note': (e.note || '').trim(), 'Sub Category': (e.master || e.category || '').trim(), 'Source': 'Rojmel Daily'
                         });
                     }
                 });
             });
-            const accObj = accounts.find(a => (a.name || '').trim().toLowerCase() === lower);
-            const accId = accObj ? accObj.id : ('auto:' + lower);
-            const manualEntries = dataMap['khata:acc:' + accId] || dataMap['khata:acc:auto:' + lower];
-            if (Array.isArray(manualEntries)) {
+
+            const seenManual = new Set();
+            accInfo.ids.forEach(id => {
+                const manualEntries = parseVal(dataMap['khata:acc:' + id]);
+                if (!Array.isArray(manualEntries)) return;
                 manualEntries.forEach(m => {
                     if (!m) return;
-                    if (!isDateInRange(m.date, dateFilter)) return;
+                    const sig = m.id ? ('id:' + m.id) : `${m.date || ''}|${m.aavak || 0}|${m.javak || 0}|${m.note || ''}`;
+                    if (seenManual.has(sig)) return;
+                    seenManual.add(sig);
+                    if (!isDateInRange(m.date, filter)) return;
                     khataRows.push({
-                        'Account Name': accName, 'Date': m.date || '', 'Type': (m.aavak > 0) ? 'Aavak (Income)' : 'Javak (Expense)',
+                        'Date': normalizeDateIso(m.date) || (m.date || ''),
+                        'Account Name': accName,
+                        'Type': (Number(m.aavak) > 0) ? 'Aavak (Income)' : 'Javak (Expense)',
                         'Aavak (₹)': Number(m.aavak) || 0, 'Javak (₹)': Number(m.javak) || 0,
                         'Note': (m.note || '').trim(), 'Sub Category': (m.master || '').trim(), 'Source': 'Khata Manual'
                     });
                 });
-            }
+            });
         });
+        khataRows.sort((a, b) => compareDateAsc(a['Date'], b['Date']) || a['Account Name'].localeCompare(b['Account Name']));
         const wsKhata = XLSX.utils.json_to_sheet(khataRows.length ? khataRows : [{ 'Info': 'No Khata Book entries' }]);
         XLSX.utils.book_append_sheet(wb, wsKhata, 'Khata Book');
 
         // 3. Fix Workers
         const fixPagarRows = [];
-        const pagar = dataMap['khata_pagar_data'] || dataMap['khata_pagar_data_2026'] || {};
+        const activeYear = parseVal(dataMap['khata:active_year']) || String(new Date().getFullYear());
+        const pagarKey = Object.keys(dataMap).find(k => k === `khata_pagar_data_${activeYear}`)
+            || (dataMap['khata_pagar_data'] ? 'khata_pagar_data' : Object.keys(dataMap).find(k => k.startsWith('khata_pagar_data_')));
+        const pagar = (pagarKey ? parseVal(dataMap[pagarKey]) : null) || {};
         const fixSlips = Array.isArray(pagar.fixSlipsData) ? pagar.fixSlipsData : [];
         fixSlips.forEach((slip, idx) => {
             if (!slip || !slip.name || slip.name.startsWith('Fix Worker #')) return;
             const salary = Number(slip.salary) || 0;
-            const days = Number(slip.days) || 30;
-            let dutiesTotal = 0;
-            (slip.duties || []).forEach(d => { dutiesTotal += Number(d.val) || 0; });
-            const earned = days > 0 ? Math.round((salary / days) * dutiesTotal) : 0;
+            const days = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
+            let dutiesVal = 0;
+            let dutiesPay = 0;
+            let hasQtyFormat = false;
+            (slip.duties || []).forEach(d => {
+                if (d.qty !== undefined || d.rate !== undefined) {
+                    hasQtyFormat = true;
+                    dutiesVal += Number(d.qty) || 0;
+                    dutiesPay += (Number(d.qty) || 0) * (Number(d.rate) || 0);
+                } else {
+                    dutiesVal += Number(d.val) || 0;
+                }
+            });
+            const earned = hasQtyFormat
+                ? (Math.round(salary / 30) * days + dutiesPay)
+                : (days > 0 ? Math.round((salary / days) * (dutiesVal || days)) : 0);
             let upadTotal = 0;
-            (slip.upad || []).forEach(u => { upadTotal += Number(u.amt) || 0; });
+            (slip.upad || []).forEach(u => {
+                if (filter && u.date && !isDateInRange(u.date, filter)) return;
+                upadTotal += Math.abs(Number(u.amount !== undefined ? u.amount : u.amt) || 0);
+            });
             fixPagarRows.push({
                 'Slip No': slip.slipNo || (idx + 1), 'Worker Name': slip.name.trim(), 'Month': slip.month || '',
-                'Monthly Salary (₹)': salary, 'Present Duties': dutiesTotal, 'Gross Salary (₹)': earned,
-                'Upad Taken (₹)': upadTotal, 'Net Payable (₹)': earned - upadTotal
+                'Monthly Salary (₹)': salary, 'Present Days': days, 'Extra Duties': dutiesVal,
+                'Gross Salary (₹)': earned, 'Upad Taken (₹)': upadTotal, 'Net Payable (₹)': earned - upadTotal
             });
         });
         const wsFixPagar = XLSX.utils.json_to_sheet(fixPagarRows.length ? fixPagarRows : [{ 'Info': 'No Fix Worker slips' }]);
@@ -1158,11 +1263,24 @@
         opSlips.forEach((slip, idx) => {
             if (!slip || !slip.name || slip.name.startsWith('Operator #')) return;
             let dutiesTotal = 0;
-            (slip.duties || []).forEach(d => { dutiesTotal += Number(d.val) || 0; });
+            let earned = 0;
+            let hasQtyFormat = false;
+            (slip.duties || []).forEach(d => {
+                if (d.qty !== undefined || d.rate !== undefined) {
+                    hasQtyFormat = true;
+                    dutiesTotal += Number(d.qty) || 0;
+                    earned += (Number(d.qty) || 0) * (Number(d.rate) || 0);
+                } else {
+                    dutiesTotal += Number(d.val) || 0;
+                }
+            });
             let rate = (Array.isArray(pagar.ratesData) && pagar.ratesData[idx]) ? (Number(pagar.ratesData[idx].rate) || 0) : 0;
-            const earned = Math.round(dutiesTotal * rate);
+            if (!hasQtyFormat) earned = Math.round(dutiesTotal * rate);
             let upadTotal = 0;
-            (slip.upad || []).forEach(u => { upadTotal += Number(u.amt) || 0; });
+            (slip.upad || []).forEach(u => {
+                if (filter && u.date && !isDateInRange(u.date, filter)) return;
+                upadTotal += Math.abs(Number(u.amount !== undefined ? u.amount : u.amt) || 0);
+            });
             opPagarRows.push({
                 'Slip No': slip.slipNo || (idx + 1), 'Operator Name': slip.name.trim(), 'Month': slip.month || '',
                 'Rate (₹)': rate, 'Total Duties': dutiesTotal, 'Gross Earned (₹)': earned,
@@ -1174,8 +1292,7 @@
 
         // 5. Master List
         const masterRows = [];
-        const masters = Array.isArray(dataMap['khata:master_entries']) ? dataMap['khata:master_entries'] : [];
-        masters.forEach(m => {
+        mastersList.forEach(m => {
             if (!m || !m.name) return;
             masterRows.push({
                 'Name': (m.name || '').trim(), 'Category': (m.category || '').trim(),
@@ -1190,51 +1307,36 @@
     }
 
     // ── EXCEL HUB MODAL ──
-    function getMonthOptions(selectedVal) {
+    function getMonthOptions() {
         const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-        const now = new Date();
-        const curYear = now.getFullYear();
-        const opts = ['<option value="">All Data (No Filter)</option>'];
-        for (let y = curYear; y >= curYear - 2; y--) {
+        const curYear = new Date().getFullYear();
+        const opts = ['<option value="">-- Select Month --</option>'];
+        for (let y = curYear + 1; y >= curYear - 2; y--) {
             months.forEach((m, idx) => {
                 const val = y + '-' + String(idx + 1).padStart(2, '0');
-                const sel = val === selectedVal ? ' selected' : '';
-                opts.push('<option value="' + val + '"' + sel + '>' + m + ' ' + y + '</option>');
+                opts.push('<option value="' + val + '">' + m + ' ' + y + '</option>');
             });
         }
         return opts.join('');
     }
 
     function getFilterDates() {
-        const fromSel = document.getElementById('excel-filter-from');
-        const toSel = document.getElementById('excel-filter-to');
-        if (!fromSel || !toSel) return null;
-        const from = fromSel.value;
-        const to = toSel.value;
+        const fromInp = document.getElementById('excel-filter-from-date');
+        const toInp = document.getElementById('excel-filter-to-date');
+        if (!fromInp || !toInp) return null;
+        const from = (fromInp.value || '').trim();
+        const to = (toInp.value || '').trim();
         if (!from && !to) return null;
-        let startDate = null, endDate = null;
-        if (from) {
-            const [y, m] = from.split('-').map(Number);
-            startDate = new Date(y, m - 1, 1);
-        }
-        if (to) {
-            const [y, m] = to.split('-').map(Number);
-            endDate = new Date(y, m, 0, 23, 59, 59);
-        }
-        if (!startDate && endDate) startDate = new Date(2000, 0, 1);
-        if (startDate && !endDate) endDate = new Date(2100, 11, 31);
-        return { startDate, endDate, fromVal: from, toVal: to };
+        return { fromVal: from, toVal: to };
     }
 
     function isDateInRange(dateStr, filter) {
-        if (!filter) return true;
-        if (!dateStr) return true;
-        try {
-            const parts = dateStr.split('-');
-            if (parts.length < 3) return true;
-            const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-            return d >= filter.startDate && d <= filter.endDate;
-        } catch (e) { return true; }
+        if (!filter || (!filter.from && !filter.to)) return true;
+        const iso = normalizeDateIso(dateStr);
+        if (!iso) return false;
+        if (filter.from && iso < filter.from) return false;
+        if (filter.to && iso > filter.to) return false;
+        return true;
     }
 
     function openExcelHubModal() {
@@ -1242,9 +1344,6 @@
         const isVercelHost = window.location.hostname.includes('vercel.app');
         const activeUname = getActiveUser();
         const displayName = capitalize(activeUname);
-
-        const now = new Date();
-        const curMonthVal = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
 
         if (!overlay) {
             overlay = document.createElement('div');
@@ -1254,7 +1353,7 @@
         }
 
         overlay.innerHTML = `
-            <div style="background:#FFFDF5; border:2px solid #16a34a; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:440px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif;">
+            <div style="background:#FFFDF5; border:2px solid #16a34a; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:460px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif;">
                 <button id="excel-modal-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:24px; cursor:pointer; color:#15803d; line-height:1;">✕</button>
                 <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
                     <div style="width:44px; height:44px; border-radius:12px; background:#dcfce7; color:#15803d; display:flex; align-items:center; justify-content:center; font-size:24px;">📊</div>
@@ -1265,29 +1364,46 @@
                 </div>
 
                 <div style="background:#fffbeb; border:1.5px solid #fcd34d; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
-                    <div style="font-size:13px; font-weight:700; color:#92400e; margin-bottom:8px;">📅 Date Range Filter (મહિનો પસંદ કરો)</div>
-                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                        <div style="flex:1; min-width:120px;">
-                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:3px;">From Month</label>
-                            <select id="excel-filter-from" style="width:100%; padding:7px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
-                                ${getMonthOptions(curMonthVal)}
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
+                        <div style="font-size:13px; font-weight:700; color:#92400e;">📅 Date &amp; Month Filter (તારીખ / મહિનો)</div>
+                        <div style="display:flex; gap:5px;">
+                            <button id="excel-quick-thismonth" type="button" style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:6px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">This Month</button>
+                            <button id="excel-quick-all" type="button" style="background:#fff; border:1px solid #d6d3d1; color:#57534e; border-radius:6px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">All Data</button>
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
+                        <div style="flex:1;">
+                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">From Date (થી)</label>
+                            <input id="excel-filter-from-date" type="date" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
+                        </div>
+                        <div style="font-size:16px; font-weight:900; color:#a8a29e; padding-top:14px;">→</div>
+                        <div style="flex:1;">
+                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">To Date (સુધી)</label>
+                            <input id="excel-filter-to-date" type="date" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <div style="flex:1;">
+                            <label style="font-size:10.5px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">Quick From Month</label>
+                            <select id="excel-filter-from-month" style="width:100%; padding:5px 6px; border:1px solid #d6d3d1; border-radius:7px; font-size:12px; font-weight:600; background:#fff; cursor:pointer;">
+                                ${getMonthOptions()}
                             </select>
                         </div>
-                        <div style="font-size:16px; font-weight:900; color:#a8a29e; padding-top:16px;">→</div>
-                        <div style="flex:1; min-width:120px;">
-                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:3px;">To Month</label>
-                            <select id="excel-filter-to" style="width:100%; padding:7px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
-                                ${getMonthOptions(curMonthVal)}
+                        <div style="font-size:13px; font-weight:800; color:#a8a29e; padding-top:12px;">→</div>
+                        <div style="flex:1;">
+                            <label style="font-size:10.5px; font-weight:600; color:#78716c; display:block; margin-bottom:2px;">Quick To Month</label>
+                            <select id="excel-filter-to-month" style="width:100%; padding:5px 6px; border:1px solid #d6d3d1; border-radius:7px; font-size:12px; font-weight:600; background:#fff; cursor:pointer;">
+                                ${getMonthOptions()}
                             </select>
                         </div>
                     </div>
-                    <div id="excel-filter-info" style="font-size:11.5px; color:#166534; font-weight:600; margin-top:6px; text-align:center;"></div>
+                    <div id="excel-filter-info" style="font-size:11.5px; color:#166534; font-weight:600; margin-top:7px; text-align:center;"></div>
                 </div>
 
                 <div style="background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:12px; padding:10px 14px; margin-bottom:14px; font-size:12.5px; color:#166534; line-height:1.45;">
                     ${isVercelHost
-                        ? '☁️ <strong>Cloud:</strong> Download filtered Excel (.xlsx) to your device.'
-                        : '💻 <strong>Local:</strong> Excel auto-synced to <code>C:\\Expense_Data</code>. Download uses your filter.'}
+                        ? '☁️ <strong>Cloud:</strong> Download date-wise Excel (.xlsx) directly to your device.'
+                        : '💻 <strong>Local:</strong> Excel auto-synced to <code>C:\\Expense_Data</code>. Download uses your selected dates.'}
                 </div>
 
                 <div style="display:flex; flex-direction:column; gap:10px;">
@@ -1310,32 +1426,71 @@
                 </div>
 
                 <div style="margin-top:14px; font-size:12px; color:#64748b; text-align:center;">
-                    Includes 5 Sheets: Rojmel Daily · Khata Book · Fix Workers · Operators · Master List
+                    Includes 5 Sheets (Date-wise): Rojmel Daily · Khata Book · Fix Workers · Operators · Master List
                 </div>
             </div>
         `;
 
         overlay.style.display = 'flex';
 
+        const fromDateEl = document.getElementById('excel-filter-from-date');
+        const toDateEl = document.getElementById('excel-filter-to-date');
+        const fromMonEl = document.getElementById('excel-filter-from-month');
+        const toMonEl = document.getElementById('excel-filter-to-month');
+
         function updateFilterInfo() {
             const info = document.getElementById('excel-filter-info');
             if (!info) return;
-            const fromSel = document.getElementById('excel-filter-from');
-            const toSel = document.getElementById('excel-filter-to');
-            const fv = fromSel ? fromSel.value : '';
-            const tv = toSel ? toSel.value : '';
+            const fv = fromDateEl ? fromDateEl.value : '';
+            const tv = toDateEl ? toDateEl.value : '';
             if (!fv && !tv) {
-                info.textContent = '📋 All data will be exported (no filter)';
+                info.textContent = '📋 All data will be exported (Date-wise)';
                 info.style.color = '#166534';
             } else {
-                const fromText = fv ? fromSel.options[fromSel.selectedIndex].text : 'Start';
-                const toText = tv ? toSel.options[toSel.selectedIndex].text : 'Now';
-                info.textContent = '✅ Excel will contain data from ' + fromText + ' to ' + toText;
+                info.textContent = '✅ Excel will contain data from ' + (fv || 'Start') + ' to ' + (tv || 'Now') + ' (Date-wise)';
                 info.style.color = '#b45309';
             }
         }
-        document.getElementById('excel-filter-from')?.addEventListener('change', updateFilterInfo);
-        document.getElementById('excel-filter-to')?.addEventListener('change', updateFilterInfo);
+
+        fromMonEl?.addEventListener('change', () => {
+            if (fromMonEl.value && fromDateEl) {
+                fromDateEl.value = fromMonEl.value + '-01';
+            }
+            updateFilterInfo();
+        });
+        toMonEl?.addEventListener('change', () => {
+            if (toMonEl.value && toDateEl) {
+                const [y, m] = toMonEl.value.split('-').map(Number);
+                const lastDay = new Date(y, m, 0).getDate();
+                toDateEl.value = toMonEl.value + '-' + String(lastDay).padStart(2, '0');
+            }
+            updateFilterInfo();
+        });
+        fromDateEl?.addEventListener('change', () => {
+            if (fromMonEl) fromMonEl.value = '';
+            updateFilterInfo();
+        });
+        toDateEl?.addEventListener('change', () => {
+            if (toMonEl) toMonEl.value = '';
+            updateFilterInfo();
+        });
+        document.getElementById('excel-quick-thismonth')?.addEventListener('click', () => {
+            const now = new Date();
+            const ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+            const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+            if (fromDateEl) fromDateEl.value = ym + '-01';
+            if (toDateEl) toDateEl.value = ym + '-' + String(lastDay).padStart(2, '0');
+            if (fromMonEl) fromMonEl.value = ym;
+            if (toMonEl) toMonEl.value = ym;
+            updateFilterInfo();
+        });
+        document.getElementById('excel-quick-all')?.addEventListener('click', () => {
+            if (fromDateEl) fromDateEl.value = '';
+            if (toDateEl) toDateEl.value = '';
+            if (fromMonEl) fromMonEl.value = '';
+            if (toMonEl) toMonEl.value = '';
+            updateFilterInfo();
+        });
         updateFilterInfo();
 
         function closeExcelModal() { overlay.style.display = 'none'; }

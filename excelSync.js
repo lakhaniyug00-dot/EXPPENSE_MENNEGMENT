@@ -51,25 +51,75 @@ function autoFitColumns(rows, defaultWidth = 15) {
 }
 
 /**
+ * Safely parse JSON string values from storage/DB
+ */
+function parseVal(v) {
+    if (typeof v !== 'string') return v;
+    const t = v.trim();
+    if (!t || (t[0] !== '{' && t[0] !== '[')) return v;
+    try { return JSON.parse(t); } catch (e) { return v; }
+}
+
+/**
+ * Normalize date strings (YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, DD/MM/YY) to YYYY-MM-DD
+ */
+function normalizeDateIso(dateStr) {
+    if (!dateStr) return '';
+    const s = String(dateStr).trim();
+    let m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+    if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2})$/);
+    if (m) return `20${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    return '';
+}
+
+function isDateInRange(dateStr, filter) {
+    if (!filter || (!filter.from && !filter.to)) return true;
+    const iso = normalizeDateIso(dateStr);
+    if (!iso) return false;
+    if (filter.from && iso < filter.from) return false;
+    if (filter.to && iso > filter.to) return false;
+    return true;
+}
+
+function compareDateAsc(a, b) {
+    const ia = normalizeDateIso(a);
+    const ib = normalizeDateIso(b);
+    if (!ia && !ib) return 0;
+    if (!ia) return 1;
+    if (!ib) return -1;
+    return ia.localeCompare(ib);
+}
+
+/**
  * Compile dataMap dictionary into a multi-sheet XLSX workbook
  */
-function buildWorkbookFromDataMap(dataMap = {}) {
+function buildWorkbookFromDataMap(dataMap = {}, dateFilter = null) {
     const wb = XLSX.utils.book_new();
+    const filter = dateFilter && (dateFilter.from || dateFilter.to || dateFilter.fromVal || dateFilter.toVal)
+        ? {
+            from: dateFilter.from || (dateFilter.fromVal && dateFilter.fromVal.length === 7 ? dateFilter.fromVal + '-01' : dateFilter.fromVal || ''),
+            to: dateFilter.to || (dateFilter.toVal || '')
+        }
+        : null;
 
     // ── 1. ROJMEL (DAILY ENTRIES) ──
     const rojmelRows = [];
     const dayKeys = Object.keys(dataMap)
         .filter(k => k.startsWith('khata:day:'))
-        .sort((a, b) => b.localeCompare(a)); // Newest dates first
+        .sort((a, b) => a.localeCompare(b)); // Date-wise ascending
 
     dayKeys.forEach(k => {
         const dateStr = k.replace('khata:day:', '');
-        const day = dataMap[k];
-        if (!day) return;
+        if (!isDateInRange(dateStr, filter)) return;
+        const day = parseVal(dataMap[k]);
+        if (!day || typeof day !== 'object') return;
 
         (day.income || []).forEach(e => {
             rojmelRows.push({
-                'Date': dateStr,
+                'Date': normalizeDateIso(dateStr) || dateStr,
                 'Type': 'Aavak (Income)',
                 'Name': (e.name || '').trim(),
                 'Category': (e.category || '').trim(),
@@ -82,7 +132,7 @@ function buildWorkbookFromDataMap(dataMap = {}) {
 
         (day.expense || []).forEach(e => {
             rojmelRows.push({
-                'Date': dateStr,
+                'Date': normalizeDateIso(dateStr) || dateStr,
                 'Type': 'Javak (Expense)',
                 'Name': (e.name || '').trim(),
                 'Category': (e.category || '').trim(),
@@ -94,42 +144,71 @@ function buildWorkbookFromDataMap(dataMap = {}) {
         });
     });
 
+    rojmelRows.sort((a, b) => compareDateAsc(a['Date'], b['Date']));
+
     const wsRojmel = XLSX.utils.json_to_sheet(rojmelRows.length ? rojmelRows : [{ 'Info': 'No Rojmel entries yet' }]);
     if (rojmelRows.length) wsRojmel['!cols'] = autoFitColumns(rojmelRows, 14);
     XLSX.utils.book_append_sheet(wb, wsRojmel, 'Rojmel (Daily)');
 
     // ── 2. KHATA BOOK (ACCOUNTS & LEDGERS) ──
     const khataRows = [];
-    const accounts = Array.isArray(dataMap['khata:accounts']) ? dataMap['khata:accounts'] : [];
-    const accountNames = new Set();
-    accounts.forEach(a => { if (a && a.name && a.name.trim()) accountNames.add(a.name.trim()); });
-    if (Array.isArray(dataMap['khata:master_entries'])) {
-        dataMap['khata:master_entries'].forEach(m => { if (m && m.name && m.name.trim()) accountNames.add(m.name.trim()); });
-    }
+    const rawAccounts = parseVal(dataMap['khata:accounts']);
+    const accounts = Array.isArray(rawAccounts) ? rawAccounts : [];
+    const rawMasters = parseVal(dataMap['khata:master_entries']);
+    const mastersList = Array.isArray(rawMasters) ? rawMasters : [];
+
+    // Build complete account map (matches khata.html getAllKhataNames + all khata:acc:* keys)
+    const accountMap = new Map(); // lowerName -> { name, ids: Set }
+    const ensureAccount = (name, id) => {
+        const clean = String(name || '').trim();
+        if (!clean) return null;
+        const lower = clean.toLowerCase();
+        if (!accountMap.has(lower)) {
+            accountMap.set(lower, { name: clean, ids: new Set(['auto:' + lower]) });
+        }
+        const entry = accountMap.get(lower);
+        if (id) entry.ids.add(String(id));
+        return entry;
+    };
+
+    accounts.forEach(a => { if (a && a.name) ensureAccount(a.name, a.id); });
+    mastersList.forEach(m => { if (m && m.name) ensureAccount(m.name); });
+    dayKeys.forEach(k => {
+        const day = parseVal(dataMap[k]);
+        if (!day || typeof day !== 'object') return;
+        (day.income || []).forEach(e => { if (e && e.name) ensureAccount(e.name); });
+        (day.expense || []).forEach(e => { if (e && e.name) ensureAccount(e.name); });
+    });
     Object.keys(dataMap).forEach(k => {
-        if (k.startsWith('khata:acc:')) {
-            const accId = k.replace('khata:acc:', '');
-            const acc = accounts.find(a => a.id === accId);
-            if (acc && acc.name) accountNames.add(acc.name.trim());
+        if (!k.startsWith('khata:acc:')) return;
+        const accId = k.slice('khata:acc:'.length);
+        const acc = accounts.find(a => a && String(a.id) === accId);
+        if (acc && acc.name) {
+            ensureAccount(acc.name, accId);
+        } else if (accId.startsWith('auto:')) {
+            ensureAccount(accId.slice(5), accId);
+        } else {
+            ensureAccount(accId, accId);
         }
     });
 
-    const sortedAccounts = Array.from(accountNames).sort((a, b) => a.localeCompare(b));
-    sortedAccounts.forEach(accName => {
+    const sortedAccounts = Array.from(accountMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    sortedAccounts.forEach(accInfo => {
+        const accName = accInfo.name;
         const lower = accName.toLowerCase();
-        const accObj = accounts.find(a => (a.name || '').trim().toLowerCase() === lower);
-        const accId = accObj ? accObj.id : ('auto:' + lower);
 
         // Rojmel day entries for this account
         dayKeys.forEach(k => {
             const dateStr = k.replace('khata:day:', '');
-            const day = dataMap[k];
-            if (!day) return;
+            if (!isDateInRange(dateStr, filter)) return;
+            const day = parseVal(dataMap[k]);
+            if (!day || typeof day !== 'object') return;
+            const normDate = normalizeDateIso(dateStr) || dateStr;
             (day.income || []).forEach(e => {
                 if ((e.name || '').trim().toLowerCase() === lower) {
                     khataRows.push({
+                        'Date': normDate,
                         'Account Name': accName,
-                        'Date': dateStr,
                         'Type': 'Aavak (Income)',
                         'Aavak (₹)': Number(e.amount) || 0,
                         'Javak (₹)': 0,
@@ -142,8 +221,8 @@ function buildWorkbookFromDataMap(dataMap = {}) {
             (day.expense || []).forEach(e => {
                 if ((e.name || '').trim().toLowerCase() === lower) {
                     khataRows.push({
+                        'Date': normDate,
                         'Account Name': accName,
-                        'Date': dateStr,
                         'Type': 'Javak (Expense)',
                         'Aavak (₹)': 0,
                         'Javak (₹)': Number(e.amount) || 0,
@@ -155,15 +234,21 @@ function buildWorkbookFromDataMap(dataMap = {}) {
             });
         });
 
-        // Khata manual entries for this account
-        const manualEntries = dataMap['khata:acc:' + accId] || dataMap['khata:acc:auto:' + lower];
-        if (Array.isArray(manualEntries)) {
+        // Khata manual entries across all matching keys (accId + auto:name), deduplicated
+        const seenManual = new Set();
+        accInfo.ids.forEach(id => {
+            const manualEntries = parseVal(dataMap['khata:acc:' + id]);
+            if (!Array.isArray(manualEntries)) return;
             manualEntries.forEach(m => {
                 if (!m) return;
+                const sig = m.id ? ('id:' + m.id) : `${m.date || ''}|${m.aavak || 0}|${m.javak || 0}|${m.note || ''}`;
+                if (seenManual.has(sig)) return;
+                seenManual.add(sig);
+                if (!isDateInRange(m.date, filter)) return;
                 khataRows.push({
+                    'Date': normalizeDateIso(m.date) || (m.date || ''),
                     'Account Name': accName,
-                    'Date': m.date || '',
-                    'Type': (m.aavak > 0) ? 'Aavak (Income)' : 'Javak (Expense)',
+                    'Type': (Number(m.aavak) > 0) ? 'Aavak (Income)' : 'Javak (Expense)',
                     'Aavak (₹)': Number(m.aavak) || 0,
                     'Javak (₹)': Number(m.javak) || 0,
                     'Note': (m.note || '').trim(),
@@ -171,8 +256,11 @@ function buildWorkbookFromDataMap(dataMap = {}) {
                     'Source': 'Khata Manual'
                 });
             });
-        }
+        });
     });
+
+    // Sort all Khata Book entries strictly date-wise ascending
+    khataRows.sort((a, b) => compareDateAsc(a['Date'], b['Date']) || a['Account Name'].localeCompare(b['Account Name']));
 
     const wsKhata = XLSX.utils.json_to_sheet(khataRows.length ? khataRows : [{ 'Info': 'No Khata Book entries yet' }]);
     if (khataRows.length) wsKhata['!cols'] = autoFitColumns(khataRows, 15);
@@ -180,17 +268,35 @@ function buildWorkbookFromDataMap(dataMap = {}) {
 
     // ── 3. PAGAR - FIX WORKERS ──
     const fixPagarRows = [];
-    const pagar = dataMap['khata_pagar_data'] || dataMap['khata_pagar_data_2026'] || {};
+    const activeYear = parseVal(dataMap['khata:active_year']) || String(new Date().getFullYear());
+    const pagarKey = Object.keys(dataMap).find(k => k === `khata_pagar_data_${activeYear}`)
+        || (dataMap['khata_pagar_data'] ? 'khata_pagar_data' : Object.keys(dataMap).find(k => k.startsWith('khata_pagar_data_')));
+    const pagar = (pagarKey ? parseVal(dataMap[pagarKey]) : null) || {};
     const fixSlips = Array.isArray(pagar.fixSlipsData) ? pagar.fixSlipsData : [];
     fixSlips.forEach((slip, idx) => {
         if (!slip || !slip.name || slip.name.startsWith('Fix Worker #')) return;
         const salary = Number(slip.salary) || 0;
-        const days = Number(slip.days) || 30;
-        let dutiesTotal = 0;
-        (slip.duties || []).forEach(d => { dutiesTotal += Number(d.val) || 0; });
-        const earned = days > 0 ? Math.round((salary / days) * dutiesTotal) : 0;
+        const days = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
+        let dutiesVal = 0;
+        let dutiesPay = 0;
+        let hasQtyFormat = false;
+        (slip.duties || []).forEach(d => {
+            if (d.qty !== undefined || d.rate !== undefined) {
+                hasQtyFormat = true;
+                dutiesVal += Number(d.qty) || 0;
+                dutiesPay += (Number(d.qty) || 0) * (Number(d.rate) || 0);
+            } else {
+                dutiesVal += Number(d.val) || 0;
+            }
+        });
+        const earned = hasQtyFormat
+            ? (Math.round(salary / 30) * days + dutiesPay)
+            : (days > 0 ? Math.round((salary / days) * (dutiesVal || days)) : 0);
         let upadTotal = 0;
-        (slip.upad || []).forEach(u => { upadTotal += Number(u.amt) || 0; });
+        (slip.upad || []).forEach(u => {
+            if (filter && u.date && !isDateInRange(u.date, filter)) return;
+            upadTotal += Math.abs(Number(u.amount !== undefined ? u.amount : u.amt) || 0);
+        });
         const netPayable = earned - upadTotal;
 
         fixPagarRows.push({
@@ -198,7 +304,8 @@ function buildWorkbookFromDataMap(dataMap = {}) {
             'Worker Name': slip.name.trim(),
             'Month': slip.month || '',
             'Monthly Salary (₹)': salary,
-            'Present Duties': dutiesTotal,
+            'Present Days': days,
+            'Extra Duties': dutiesVal,
             'Gross Salary (₹)': earned,
             'Upad Taken (₹)': upadTotal,
             'Net Payable (₹)': netPayable
@@ -215,14 +322,29 @@ function buildWorkbookFromDataMap(dataMap = {}) {
     opSlips.forEach((slip, idx) => {
         if (!slip || !slip.name || slip.name.startsWith('Operator #')) return;
         let dutiesTotal = 0;
-        (slip.duties || []).forEach(d => { dutiesTotal += Number(d.val) || 0; });
+        let earned = 0;
+        let hasQtyFormat = false;
+        (slip.duties || []).forEach(d => {
+            if (d.qty !== undefined || d.rate !== undefined) {
+                hasQtyFormat = true;
+                dutiesTotal += Number(d.qty) || 0;
+                earned += (Number(d.qty) || 0) * (Number(d.rate) || 0);
+            } else {
+                dutiesTotal += Number(d.val) || 0;
+            }
+        });
         let rate = 0;
         if (Array.isArray(pagar.ratesData) && pagar.ratesData[idx]) {
             rate = Number(pagar.ratesData[idx].rate) || 0;
         }
-        const earned = Math.round(dutiesTotal * rate);
+        if (!hasQtyFormat) {
+            earned = Math.round(dutiesTotal * rate);
+        }
         let upadTotal = 0;
-        (slip.upad || []).forEach(u => { upadTotal += Number(u.amt) || 0; });
+        (slip.upad || []).forEach(u => {
+            if (filter && u.date && !isDateInRange(u.date, filter)) return;
+            upadTotal += Math.abs(Number(u.amount !== undefined ? u.amount : u.amt) || 0);
+        });
         const netPayable = earned - upadTotal;
 
         opPagarRows.push({
@@ -243,8 +365,7 @@ function buildWorkbookFromDataMap(dataMap = {}) {
 
     // ── 5. MASTER ENTRIES LIST ──
     const masterRows = [];
-    const masters = Array.isArray(dataMap['khata:master_entries']) ? dataMap['khata:master_entries'] : [];
-    masters.forEach(m => {
+    mastersList.forEach(m => {
         if (!m || !m.name) return;
         masterRows.push({
             'Name': (m.name || '').trim(),

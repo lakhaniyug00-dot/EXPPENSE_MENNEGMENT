@@ -520,10 +520,15 @@ app.all('/api/excel/download', async (req, res) => {
             dataMap = getMemoryDataForUser(u) || {};
         }
 
-        const wb = excelSync.buildWorkbookFromDataMap(dataMap);
+        const fromDate = (req.query.from || (req.body && req.body.from) || '').trim();
+        const toDate = (req.query.to || (req.body && req.body.to) || '').trim();
+        const dateFilter = (fromDate || toDate) ? { from: fromDate, to: toDate } : null;
+
+        const wb = excelSync.buildWorkbookFromDataMap(dataMap, dateFilter);
         const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
-        const filename = `Expense_Management_${u}.xlsx`;
+        const suffix = dateFilter ? `_${fromDate || 'all'}_to_${toDate || 'all'}` : '';
+        const filename = `Expense_Management_${u}${suffix}.xlsx`;
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
