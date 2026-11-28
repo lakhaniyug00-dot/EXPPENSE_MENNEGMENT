@@ -884,46 +884,51 @@
         },
 
         // Download Excel file directly (.xlsx) to browser Downloads folder
-        downloadExcel: async function (targetUser) {
+        downloadExcel: async function (targetUser, dateFilter) {
             const u = (targetUser || getActiveUser() || 'valam').trim().toLowerCase();
             this.updateStatusBadge('syncing', 'Preparing Excel...');
-            showNotificationToast('⏳ Generating Excel: ' + capitalize(u) + '...');
+            const filterLabel = dateFilter ? ' (' + (dateFilter.fromVal || 'start') + ' to ' + (dateFilter.toVal || 'now') + ')' : '';
+            showNotificationToast('⏳ Generating Excel: ' + capitalize(u) + filterLabel + '...');
 
             let downloaded = false;
 
-            // 1. Try server download endpoint
-            try {
-                const token = getToken();
-                const url = (API_BASE || '') + '/api/excel/download?username=' + encodeURIComponent(u) + (token ? '&token=' + encodeURIComponent(token) : '');
-                const res = await fetch(url, { headers: getHeaders() });
-                if (res.ok) {
-                    const blob = await res.blob();
-                    const dlUrl = window.URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = dlUrl;
-                    a.download = `Expense_Management_${u}.xlsx`;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    setTimeout(() => window.URL.revokeObjectURL(dlUrl), 2000);
-                    downloaded = true;
-                    this.updateStatusBadge('synced');
-                    showNotificationToast('✅ Excel Downloaded! (Expense_Management_' + u + '.xlsx)');
-                    return true;
+            // When filter is active, skip server download and use client-side so we can filter
+            if (!dateFilter) {
+                // 1. Try server download endpoint (all data)
+                try {
+                    const token = getToken();
+                    const url = (API_BASE || '') + '/api/excel/download?username=' + encodeURIComponent(u) + (token ? '&token=' + encodeURIComponent(token) : '');
+                    const res = await fetch(url, { headers: getHeaders() });
+                    if (res.ok) {
+                        const blob = await res.blob();
+                        const dlUrl = window.URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = dlUrl;
+                        a.download = `Expense_Management_${u}.xlsx`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => window.URL.revokeObjectURL(dlUrl), 2000);
+                        downloaded = true;
+                        this.updateStatusBadge('synced');
+                        showNotificationToast('✅ Excel Downloaded! (Expense_Management_' + u + '.xlsx)');
+                        return true;
+                    }
+                } catch (err) {
+                    console.warn('[Server Excel download error, trying client-side export]', err);
                 }
-            } catch (err) {
-                console.warn('[Server Excel download error, trying client-side export]', err);
             }
 
-            // 2. Client-side export fallback using SheetJS (window.XLSX)
+            // 2. Client-side export (with optional date filter)
             if (window.XLSX) {
                 try {
                     const dataMap = collectUserDataMap(u);
-                    const wb = buildClientSideWorkbook(dataMap);
-                    window.XLSX.writeFile(wb, `Expense_Management_${u}.xlsx`);
+                    const wb = buildClientSideWorkbook(dataMap, dateFilter);
+                    const suffix = dateFilter ? '_' + (dateFilter.fromVal || 'all') + '_to_' + (dateFilter.toVal || 'all') : '';
+                    window.XLSX.writeFile(wb, `Expense_Management_${u}${suffix}.xlsx`);
                     downloaded = true;
                     this.updateStatusBadge('synced');
-                    showNotificationToast('✅ Excel Generated & Downloaded from Browser!');
+                    showNotificationToast('✅ Excel Generated & Downloaded!' + filterLabel);
                     return true;
                 } catch (e2) {
                     console.error('[Client-side Excel export failed]', e2);
@@ -1035,7 +1040,7 @@
         return dataMap;
     }
 
-    function buildClientSideWorkbook(dataMap = {}) {
+    function buildClientSideWorkbook(dataMap = {}, dateFilter) {
         if (!window.XLSX) throw new Error('XLSX library not loaded');
         const XLSX = window.XLSX;
         const wb = XLSX.utils.book_new();
@@ -1045,6 +1050,7 @@
         const dayKeys = Object.keys(dataMap).filter(k => k.startsWith('khata:day:')).sort((a, b) => b.localeCompare(a));
         dayKeys.forEach(k => {
             const dateStr = k.replace('khata:day:', '');
+            if (!isDateInRange(dateStr, dateFilter)) return;
             const day = dataMap[k] || {};
             (day.income || []).forEach(e => {
                 rojmelRows.push({
@@ -1085,6 +1091,7 @@
             const lower = accName.toLowerCase();
             dayKeys.forEach(k => {
                 const dateStr = k.replace('khata:day:', '');
+                if (!isDateInRange(dateStr, dateFilter)) return;
                 const day = dataMap[k] || {};
                 (day.income || []).forEach(e => {
                     if ((e.name || '').trim().toLowerCase() === lower) {
@@ -1111,6 +1118,7 @@
             if (Array.isArray(manualEntries)) {
                 manualEntries.forEach(m => {
                     if (!m) return;
+                    if (!isDateInRange(m.date, dateFilter)) return;
                     khataRows.push({
                         'Account Name': accName, 'Date': m.date || '', 'Type': (m.aavak > 0) ? 'Aavak (Income)' : 'Javak (Expense)',
                         'Aavak (₹)': Number(m.aavak) || 0, 'Javak (₹)': Number(m.javak) || 0,
@@ -1182,11 +1190,61 @@
     }
 
     // ── EXCEL HUB MODAL ──
+    function getMonthOptions(selectedVal) {
+        const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const now = new Date();
+        const curYear = now.getFullYear();
+        const opts = ['<option value="">All Data (No Filter)</option>'];
+        for (let y = curYear; y >= curYear - 2; y--) {
+            months.forEach((m, idx) => {
+                const val = y + '-' + String(idx + 1).padStart(2, '0');
+                const sel = val === selectedVal ? ' selected' : '';
+                opts.push('<option value="' + val + '"' + sel + '>' + m + ' ' + y + '</option>');
+            });
+        }
+        return opts.join('');
+    }
+
+    function getFilterDates() {
+        const fromSel = document.getElementById('excel-filter-from');
+        const toSel = document.getElementById('excel-filter-to');
+        if (!fromSel || !toSel) return null;
+        const from = fromSel.value;
+        const to = toSel.value;
+        if (!from && !to) return null;
+        let startDate = null, endDate = null;
+        if (from) {
+            const [y, m] = from.split('-').map(Number);
+            startDate = new Date(y, m - 1, 1);
+        }
+        if (to) {
+            const [y, m] = to.split('-').map(Number);
+            endDate = new Date(y, m, 0, 23, 59, 59);
+        }
+        if (!startDate && endDate) startDate = new Date(2000, 0, 1);
+        if (startDate && !endDate) endDate = new Date(2100, 11, 31);
+        return { startDate, endDate, fromVal: from, toVal: to };
+    }
+
+    function isDateInRange(dateStr, filter) {
+        if (!filter) return true;
+        if (!dateStr) return true;
+        try {
+            const parts = dateStr.split('-');
+            if (parts.length < 3) return true;
+            const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+            return d >= filter.startDate && d <= filter.endDate;
+        } catch (e) { return true; }
+    }
+
     function openExcelHubModal() {
         let overlay = document.getElementById('excel-hub-modal-overlay');
         const isVercelHost = window.location.hostname.includes('vercel.app');
         const activeUname = getActiveUser();
         const displayName = capitalize(activeUname);
+
+        const now = new Date();
+        const curMonthVal = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
 
         if (!overlay) {
             overlay = document.createElement('div');
@@ -1206,10 +1264,30 @@
                     </div>
                 </div>
 
-                <div style="background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:12px; padding:12px 14px; margin-bottom:16px; font-size:13px; color:#166534; line-height:1.45;">
+                <div style="background:#fffbeb; border:1.5px solid #fcd34d; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
+                    <div style="font-size:13px; font-weight:700; color:#92400e; margin-bottom:8px;">📅 Date Range Filter (મહિનો પસંદ કરો)</div>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                        <div style="flex:1; min-width:120px;">
+                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:3px;">From Month</label>
+                            <select id="excel-filter-from" style="width:100%; padding:7px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
+                                ${getMonthOptions(curMonthVal)}
+                            </select>
+                        </div>
+                        <div style="font-size:16px; font-weight:900; color:#a8a29e; padding-top:16px;">→</div>
+                        <div style="flex:1; min-width:120px;">
+                            <label style="font-size:11px; font-weight:600; color:#78716c; display:block; margin-bottom:3px;">To Month</label>
+                            <select id="excel-filter-to" style="width:100%; padding:7px 8px; border:1.5px solid #d6d3d1; border-radius:8px; font-size:13px; font-weight:600; background:#fff; cursor:pointer;">
+                                ${getMonthOptions(curMonthVal)}
+                            </select>
+                        </div>
+                    </div>
+                    <div id="excel-filter-info" style="font-size:11.5px; color:#166534; font-weight:600; margin-top:6px; text-align:center;"></div>
+                </div>
+
+                <div style="background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:12px; padding:10px 14px; margin-bottom:14px; font-size:12.5px; color:#166534; line-height:1.45;">
                     ${isVercelHost
-                        ? '☁️ <strong>Vercel Cloud Active:</strong> Click below to download the latest multi-sheet Excel file (.xlsx) directly to your device.'
-                        : '💻 <strong>Local PC Active:</strong> Excel is auto-synced to <code>C:\\Expense_Data\\Expense_Management.xlsx</code>.'}
+                        ? '☁️ <strong>Cloud:</strong> Download filtered Excel (.xlsx) to your device.'
+                        : '💻 <strong>Local:</strong> Excel auto-synced to <code>C:\\Expense_Data</code>. Download uses your filter.'}
                 </div>
 
                 <div style="display:flex; flex-direction:column; gap:10px;">
@@ -1239,13 +1317,35 @@
 
         overlay.style.display = 'flex';
 
+        function updateFilterInfo() {
+            const info = document.getElementById('excel-filter-info');
+            if (!info) return;
+            const fromSel = document.getElementById('excel-filter-from');
+            const toSel = document.getElementById('excel-filter-to');
+            const fv = fromSel ? fromSel.value : '';
+            const tv = toSel ? toSel.value : '';
+            if (!fv && !tv) {
+                info.textContent = '📋 All data will be exported (no filter)';
+                info.style.color = '#166534';
+            } else {
+                const fromText = fv ? fromSel.options[fromSel.selectedIndex].text : 'Start';
+                const toText = tv ? toSel.options[toSel.selectedIndex].text : 'Now';
+                info.textContent = '✅ Excel will contain data from ' + fromText + ' to ' + toText;
+                info.style.color = '#b45309';
+            }
+        }
+        document.getElementById('excel-filter-from')?.addEventListener('change', updateFilterInfo);
+        document.getElementById('excel-filter-to')?.addEventListener('change', updateFilterInfo);
+        updateFilterInfo();
+
         function closeExcelModal() { overlay.style.display = 'none'; }
         document.getElementById('excel-modal-close-btn')?.addEventListener('click', closeExcelModal);
         overlay.onclick = (e) => { if (e.target === overlay) closeExcelModal(); };
 
         document.getElementById('excel-btn-download')?.addEventListener('click', async () => {
+            const filter = getFilterDates();
             closeExcelModal();
-            await AppAPI.downloadExcel();
+            await AppAPI.downloadExcel(null, filter);
         });
 
         document.getElementById('excel-btn-folder')?.addEventListener('click', async () => {
