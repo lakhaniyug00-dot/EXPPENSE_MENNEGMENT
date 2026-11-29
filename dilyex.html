@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.1"></script>
+    <script src="api.js?v=3.2"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -1972,6 +1972,7 @@
                         <option value="">-- Select Fix / Daily Pagar --</option>
                         <option value="Daily Pagar">Daily Pagar (Operator Slips)</option>
                         <option value="Fix Pagar">Fix Pagar (Fix Slips)</option>
+                        <option value="Rokadi Karigar">Rokadi Karigar (No Slips / રોકડી)</option>
                     </select>
                     <div id="pagarAmountWrap" style="display:none;margin-top:8px;">
                         <input type="number" id="expPagarAmount" placeholder="Enter Pagar Amount (₹)" min="0"
@@ -4182,11 +4183,11 @@
                 if (found.master && $('expMaster')) {
                     $('expMaster').value = found.master;
                 }
-                // FIX: also understand entries saved from Khata Book (pagarType = 'fix' / 'daily')
-                const fl = found.fixedLabel || (found.pagarType === 'fix' ? 'Fix Pagar' : found.pagarType === 'daily' ? 'Daily Pagar' : '');
+                // FIX: also understand entries saved from Khata Book (pagarType = 'fix' / 'daily' / 'rokadi')
+                const fl = found.fixedLabel || (found.pagarType === 'fix' ? 'Fix Pagar' : found.pagarType === 'daily' ? 'Daily Pagar' : found.pagarType === 'rokadi' ? 'Rokadi Karigar' : '');
                 if (fl && $('expFixed')) {
                     $('expFixed').value = fl;
-                    if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = 'block';
+                    if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = (fl !== 'Rokadi Karigar') ? 'block' : 'none';
                     if ($('expPagarAmount') && (found.pagarAmount || found.amount)) $('expPagarAmount').value = found.pagarAmount || found.amount;
                 }
                 // Note always blank — user types fresh each day
@@ -4814,9 +4815,17 @@
                 err.textContent = 'Enter a name.'; err.style.display = 'block'; return;
             }
 
-            // FIX: Pagar type that pagar.html reads ('fix' → Fix Pagar slips, 'daily' → Operator slips)
-            let pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : '';
-            if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
+            // Pagar type: 'fix' → Fix Pagar slips, 'daily' → Operator slips, 'rokadi' → No slips
+            let pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : fixedLabel === 'Rokadi Karigar' ? 'rokadi' : '';
+            const isRokadiWorker = fixedLabel === 'Rokadi Karigar' ||
+                (category && (category.toLowerCase().includes('rokad') || category.includes('રોકડ') || category.includes('રોકડી'))) ||
+                (master && (master.toLowerCase().includes('rokad') || master.includes('રોકડ') || master.includes('રોકડી'))) ||
+                (name && (name.toLowerCase().includes('rokad') || name.includes('રોકડ') || name.includes('રોકડી')));
+
+            if (isRokadiWorker) {
+                pagarType = 'rokadi';
+                if (!fixedLabel) fixedLabel = 'Rokadi Karigar';
+            } else if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
                 pagarType = 'daily';
                 if (!fixedLabel) fixedLabel = 'Daily Pagar';
             }

@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.1"></script>
+    <script src="api.js?v=3.2"></script>
     <style>
         :root {
             --bg: #F5F3EE;
@@ -1400,8 +1400,9 @@
                         💼 Pagar Type</label>
                     <select id="expPagarType" class="form-input">
                         <option value="">-- Select Pagar Type --</option>
-                        <option value="fix">Fix Pagar (Fixed Salary)</option>
                         <option value="daily">Daily Pagar (Operator/Karigar)</option>
+                        <option value="fix">Fix Pagar (Fixed Salary)</option>
+                        <option value="rokadi">Rokadi Karigar (No Slips / રોકડી)</option>
                     </select>
                 </div>
                 <div>
@@ -2673,10 +2674,17 @@
             if (!name) { err.textContent = 'Enter a name.'; err.style.display = 'block'; return; }
 
             // keep Rojmel-style label in sync with pagarType so both pages agree
-            if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
+            const isRokadiWorker = pagarType === 'rokadi' ||
+                (category && (category.toLowerCase().includes('rokad') || category.includes('રોકડ') || category.includes('રોકડી'))) ||
+                (master && (master.toLowerCase().includes('rokad') || master.includes('રોકડ') || master.includes('રોકડી'))) ||
+                (name && (name.toLowerCase().includes('rokad') || name.includes('રોકડ') || name.includes('રોકડી')));
+
+            if (isRokadiWorker) {
+                pagarType = 'rokadi';
+            } else if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
                 pagarType = 'daily';
             }
-            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : '';
+            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : '';
 
             masterEntries = masterEntries.filter(m => m && m.name && m.name.toLowerCase() !== name.toLowerCase());
             const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', note, _type: 'income', _dateKey: toKey(new Date()) };

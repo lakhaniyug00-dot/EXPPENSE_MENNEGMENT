@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.1"></script>
+    <script src="api.js?v=3.2"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -1616,9 +1616,19 @@
         });
 
         // ── KHATA SYNC ──
+        function isRokadi(item) {
+            if (!item) return false;
+            const str = (typeof item === 'string') ? item.toLowerCase() : [
+                item.category, item.master, item.subCategory, item.fixedLabel, item.pagarType, item.name
+            ].filter(Boolean).join(' ').toLowerCase();
+            return str.includes('rokad') || str.includes('રોકડ') || str.includes('રોકડી');
+        }
+
         function isFactoryKarigarCategory(cat) {
             if (!cat) return false;
             const c = String(cat).trim().toLowerCase();
+            // Explicitly exclude Rokadi from factory karigar slips
+            if (c.includes('rokad') || c.includes('રોકડ') || c.includes('રોકડી')) return false;
             return c === 'factory karigar' || c === 'ફેક્ટરી કારીગર' || c.includes('karigar') || c.includes('કારીગર');
         }
 
@@ -1633,14 +1643,24 @@
                     masterEntries.forEach(m => {
                         if (!m || !m.name || !m.name.trim()) return;
 
+                        // DO NOT ADD ROKADI KARIGAR TO SLIPS
+                        if (isRokadi(m)) return;
+
                         // ONLY include workers categorized as Factory Karigar in Master
                         const cat = m.category || '';
                         if (!isFactoryKarigarCategory(cat)) return;
 
                         const nm = m.name.trim();
+                        if (isRokadi(nm)) return;
+
                         const fl = String(m.fixedLabel || '').toLowerCase();
                         const type = String(m.pagarType || '').toLowerCase()
                             || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
+
+                        if (type === 'rokadi' || isRokadi(fl) || isRokadi(type)) {
+                            // Rokadi karigar -> DO NOT ADD TO SLIPS
+                            return;
+                        }
 
                         if (type === 'fix') {
                             fixSet.add(nm);
@@ -1651,6 +1671,10 @@
                     });
                 }
             } catch (e) { }
+
+            // Ensure no Rokadi name slipped into either set
+            Array.from(fixSet).forEach(n => { if (isRokadi(n)) fixSet.delete(n); });
+            Array.from(opSet).forEach(n => { if (isRokadi(n)) opSet.delete(n); });
 
             // a name can only be in one list (Fix wins if conflict)
             const fixLower = new Set(Array.from(fixSet).map(n => n.toLowerCase()));
@@ -1747,34 +1771,25 @@
                 const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
                 const allKarigarSet = new Set(allWorkers.map(w => w.toLowerCase()));
 
-                // 1. Move or clean up mismatched workers in existing slips:
-                // Operator Slips: clear if moved to Fix Pagar or no longer a Factory Karigar
+                // 1. Move or clean up mismatched or rokadi workers in existing slips:
+                // Operator Slips: clear if moved to Fix Pagar, is a Rokadi Karigar, or no longer a Factory Karigar
                 opSlipsData.forEach(slip => {
                     if (slip.name && !slip.name.startsWith('Operator #')) {
                         const norm = slip.name.trim().toLowerCase();
-                        if (fixWorkerSet.has(norm)) {
-                            // Moved to Fix Pagar! Clear from Operator slip
-                            slip.name = '';
-                            slip.duties = [];
-                        } else if (!allKarigarSet.has(norm)) {
-                            // Not a Factory Karigar in Master
+                        if (isRokadi(slip.name) || fixWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                            // Rokadi, or moved to Fix, or not a Factory Karigar -> Clear Operator slip
                             slip.name = '';
                             slip.duties = [];
                         }
                     }
                 });
 
-                // Fix Slips: clear if moved to Daily Pagar or no longer a Factory Karigar
+                // Fix Slips: clear if moved to Daily Pagar, is a Rokadi Karigar, or no longer a Factory Karigar
                 fixSlipsData.forEach(slip => {
                     if (slip.name && !slip.name.startsWith('Fix Worker #')) {
                         const norm = slip.name.trim().toLowerCase();
-                        if (opWorkerSet.has(norm)) {
-                            // Moved to Daily Pagar! Clear from Fix slip
-                            slip.name = '';
-                            slip.salary = 0;
-                            slip.duties = [];
-                        } else if (!allKarigarSet.has(norm)) {
-                            // Not a Factory Karigar in Master
+                        if (isRokadi(slip.name) || opWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                            // Rokadi, or moved to Daily, or not a Factory Karigar -> Clear Fix slip
                             slip.name = '';
                             slip.salary = 0;
                             slip.duties = [];
