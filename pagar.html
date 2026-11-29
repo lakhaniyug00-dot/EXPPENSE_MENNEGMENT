@@ -2573,44 +2573,51 @@
             tbody.innerHTML = '';
             let sumGross = 0, sumUpad = 0, sumNet = 0;
             let count = 0;
-            // Build sub-category map
+            // Build sub-category map ONLY from active Factory Karigar sub-categories
+            let fkSubCats = [];
+            try {
+                const rawMap = await storageGet('khata:masters_map');
+                if (rawMap) {
+                    const mMap = JSON.parse(rawMap);
+                    if (mMap && Array.isArray(mMap['factory karigar'])) {
+                        fkSubCats = mMap['factory karigar'];
+                    }
+                }
+            } catch (e) { }
+
+            // If not found in masters_map, fallback to khata:masters
+            if (!fkSubCats || !fkSubCats.length) {
+                try {
+                    const rawMasters = await storageGet('khata:masters');
+                    if (rawMasters) {
+                        const arr = JSON.parse(rawMasters);
+                        if (Array.isArray(arr)) fkSubCats = arr;
+                    }
+                } catch (e) { }
+            }
+
             const catMap = {};
-
-            try {
-                const mListRaw = await storageGet('khata:masters');
-                if (mListRaw) {
-                    const mList = JSON.parse(mListRaw);
-                    if (Array.isArray(mList)) {
-                        mList.forEach(m => {
-                            if (m && m.trim()) catMap[m.trim()] = { count: 0, grossSum: 0 };
-                        });
-                    }
+            const catLookup = {};
+            (fkSubCats || []).forEach(sub => {
+                const s = (sub || '').trim();
+                if (s) {
+                    catMap[s] = { count: 0, grossSum: 0 };
+                    catLookup[s.toLowerCase()] = s;
                 }
-            } catch (e) { }
-
-            try {
-                const masterEntriesRaw = await storageGet('khata:master_entries');
-                if (masterEntriesRaw) {
-                    const masterEntries = JSON.parse(masterEntriesRaw);
-                    if (Array.isArray(masterEntries)) {
-                        masterEntries.forEach(me => {
-                            const sub = (me.master || me.subCategory || '').trim();
-                            if (sub && !catMap[sub]) catMap[sub] = { count: 0, grossSum: 0 };
-                        });
-                    }
-                }
-            } catch (e) { }
+            });
 
             fixSlipsData.forEach(slip => {
                 const hasName = slip.name && slip.name.trim() !== '' && !slip.name.startsWith('Fix Worker #');
                 const { gross, totalUpad, net } = calcFixSlip(slip);
-                // Use the actual sub-category from the slip
-                const normCat = (slip.category || 'HELPAR :-').trim();
-                if (!catMap[normCat]) catMap[normCat] = { count: 0, grossSum: 0 };
-                // Count only slips that have a real worker name
+
+                // Count into Factory Karigar sub-category if matching an active sub-category
                 if (hasName) {
-                    catMap[normCat].count += 1;
-                    catMap[normCat].grossSum += gross;
+                    const normCat = (slip.category || '').trim().toLowerCase();
+                    const matchedKey = catLookup[normCat];
+                    if (matchedKey && catMap[matchedKey]) {
+                        catMap[matchedKey].count += 1;
+                        catMap[matchedKey].grossSum += gross;
+                    }
                 }
 
                 if (!hasName) return;

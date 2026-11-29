@@ -2494,6 +2494,9 @@
             const key = getCurrentCatKey();
             mastersMap[key] = masters;
             await storageSet('khata:masters_map', JSON.stringify(mastersMap));
+            if (key === 'factory karigar') {
+                await storageSet('khata:masters', JSON.stringify(masters));
+            }
         }
         async function loadWorkers() { try { const v = await storageGet('khata:workers'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) workers = p; } } catch (e) { } }
         async function saveWorkers() { await storageSet('khata:workers', JSON.stringify(workers)); }
@@ -4753,6 +4756,7 @@
             masters = mastersMap[getCurrentCatKey()] || [];
             if (!masters.includes(val)) { masters.push(val); await saveMasters(); }
             rebuildMasterSelect(); $('expMaster').value = val; $('masterNewInput').value = ''; togglePanel('masterAddPanel', 'masterPlusBtn');
+            try { syncChannel.postMessage({ type: 'day-updated' }); } catch (e) { }
         }
         if ($('masterNewInput')) $('masterNewInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveMasterNew(); } });
 
