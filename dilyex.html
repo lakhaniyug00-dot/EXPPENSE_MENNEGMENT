@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.4"></script>
+    <script src="api.js?v=3.5"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -1953,21 +1953,23 @@
                     </div>
                 </div>
 
-                <!-- 3. FACTORY KARIGAR fields (shown only when Factory Karigar selected) -->
-                <div id="karigarFields" style="display:none;">
-                    <div style="margin-bottom:10px;">
-                        <div class="field-row">
-                            <div class="field-main"><select id="expMaster"></select></div>
-                            <button class="plus-btn" id="masterPlusBtn" type="button">+</button>
-                        </div>
-                        <div class="add-new-panel" id="masterAddPanel">
-                            <div class="add-new-label">Add a new Sub Category</div>
-                            <div class="add-new-row">
-                                <input type="text" id="masterNewInput" placeholder="e.g. Weaving, Dyeing, Stitching…">
-                            </div>
-                            <div id="masterListContainer"></div>
-                        </div>
+                <!-- 3. SUB CATEGORY (shown for Factory Expense, Factory Karigar, etc.) -->
+                <div id="subCatBlock" style="display:none;margin-bottom:10px;">
+                    <div class="field-row">
+                        <div class="field-main"><select id="expMaster"></select></div>
+                        <button class="plus-btn" id="masterPlusBtn" type="button">+</button>
                     </div>
+                    <div class="add-new-panel" id="masterAddPanel">
+                        <div class="add-new-label">Add a new Sub Category (સબ કેટેગરી)</div>
+                        <div class="add-new-row">
+                            <input type="text" id="masterNewInput" placeholder="e.g. Electricity, Maintenance, Tea, Weaving…">
+                        </div>
+                        <div id="masterListContainer"></div>
+                    </div>
+                </div>
+
+                <!-- 4. FACTORY KARIGAR PAGAR fields (shown only when Factory Karigar selected) -->
+                <div id="karigarFields" style="display:none;">
                     <select id="expFixed">
                         <option value="">-- Select Fix / Daily Pagar --</option>
                         <option value="Daily Pagar">Daily Pagar (Operator Slips)</option>
@@ -4152,6 +4154,7 @@
             entryType = 'aavak';
             closeAllPanels(); rebuildCatSelect(); rebuildMasterSelect(); rebuildWorkerDatalist();
             // Hide conditional sections on reset
+            if ($('subCatBlock')) $('subCatBlock').style.display = 'none';
             if ($('karigarFields')) $('karigarFields').style.display = 'none';
             if ($('expenseFields')) $('expenseFields').style.display = 'none';
             if ($('entrySave')) $('entrySave').textContent = 'Add Master';
@@ -4178,10 +4181,11 @@
             if (found) {
                 if (found.category && $('expCat')) {
                     $('expCat').value = found.category;
-                    updateCategoryFields();
                 }
+                updateCategoryFields();
                 if (found.master && $('expMaster')) {
                     $('expMaster').value = found.master;
+                    if ($('subCatBlock')) $('subCatBlock').style.display = 'block';
                 }
                 // FIX: also understand entries saved from Khata Book (pagarType = 'fix' / 'daily' / 'rokadi')
                 const fl = found.fixedLabel || (found.pagarType === 'fix' ? 'Fix Pagar' : found.pagarType === 'daily' ? 'Daily Pagar' : found.pagarType === 'rokadi' ? 'Rokadi Karigar' : '');
@@ -4207,13 +4211,18 @@
 
         function updateCategoryFields() {
             const cat = ($('expCat').value || '').toLowerCase().trim();
-            if (cat === 'factory karigar') {
-                if ($('karigarFields')) $('karigarFields').style.display = 'block';
-            } else {
-                if ($('karigarFields')) $('karigarFields').style.display = 'none';
-                // FIX: clear leftover Fix/Daily choice when category is not Factory Karigar
-                if ($('expFixed')) $('expFixed').value = '';
-                if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = 'none';
+            const isKarigar = cat === 'factory karigar';
+            const showSubCat = isKarigar || cat === 'factory expense' || cat !== '';
+
+            if ($('subCatBlock')) {
+                $('subCatBlock').style.display = showSubCat ? 'block' : 'none';
+            }
+            if ($('karigarFields')) {
+                $('karigarFields').style.display = isKarigar ? 'block' : 'none';
+                if (!isKarigar) {
+                    if ($('expFixed')) $('expFixed').value = '';
+                    if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = 'none';
+                }
             }
             if ($('expenseFields')) $('expenseFields').style.display = 'none';
         }
