@@ -2466,7 +2466,26 @@
             } catch (e) {}
             // Defaults
             if (!mastersMap['factory karigar']) mastersMap['factory karigar'] = [];
-            if (!mastersMap['factory expense']) mastersMap['factory expense'] = ['Weaving', 'Dyeing', 'Finishing', 'Other'];
+            if (!mastersMap['factory expense']) mastersMap['factory expense'] = [];
+
+            // v2 cleanup: remove any Factory-Karigar items that leaked into Factory-Expense list
+            try {
+                const v2done = localStorage.getItem('khata:masters_map_v2');
+                if (!v2done) {
+                    const fkSet = new Set((mastersMap['factory karigar'] || []).map(x => x.toLowerCase()));
+                    // Remove from factory expense any item that also lives in factory karigar
+                    mastersMap['factory expense'] = (mastersMap['factory expense'] || []).filter(x => !fkSet.has(x.toLowerCase()));
+                    // Also scrub any other category that got contaminated with karigar items
+                    Object.keys(mastersMap).forEach(k => {
+                        if (k !== 'factory karigar') {
+                            mastersMap[k] = mastersMap[k].filter(x => !fkSet.has(x.toLowerCase()));
+                        }
+                    });
+                    await storageSet('khata:masters_map', JSON.stringify(mastersMap));
+                    localStorage.setItem('khata:masters_map_v2', '1');
+                }
+            } catch (e) {}
+
             masters = mastersMap[getCurrentCatKey()] || [];
         }
         async function saveMasters() {
