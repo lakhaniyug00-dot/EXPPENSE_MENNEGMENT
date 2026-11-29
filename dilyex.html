@@ -4510,13 +4510,27 @@
             if (repCatFilters.size > 0) {
                 lowerCatFilters = new Set(Array.from(repCatFilters).map(c => c.trim().toLowerCase()));
                 catFilteredNames = new Set();
+                // Build a lookup: name → assigned category from masterEntries
+                const nameToCategory = new Map();
+                masterEntries.forEach(m => {
+                    if (m.name) nameToCategory.set(m.name.trim().toLowerCase(), (m.category || '').trim().toLowerCase());
+                });
                 masterEntries.forEach(m => {
                     if (m.name && m.category && lowerCatFilters.has(m.category.trim().toLowerCase())) {
                         catFilteredNames.add(m.name.trim().toLowerCase());
                     }
                 });
+                // Also include workers that have NO masterEntry (unassigned) when Factory Karigar filter is on
                 if (lowerCatFilters.has('factory karigar')) {
-                    workers.forEach(w => { if (w) catFilteredNames.add(w.trim().toLowerCase()); });
+                    workers.forEach(w => {
+                        if (!w) return;
+                        const wLower = w.trim().toLowerCase();
+                        // Only add if NOT assigned to a different category
+                        const assignedCat = nameToCategory.get(wLower) || '';
+                        if (!assignedCat || assignedCat === 'factory karigar') {
+                            catFilteredNames.add(wLower);
+                        }
+                    });
                 }
             }
 
