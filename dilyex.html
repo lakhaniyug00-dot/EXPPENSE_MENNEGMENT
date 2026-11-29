@@ -3388,7 +3388,7 @@
             }
             await saveCategories();
 
-            // 2. masterEntries
+            // 2. masterEntries — rename category in master list only
             let meChanged = false;
             masterEntries.forEach(m => {
                 if (m.category && m.category.toLowerCase() === oldLower) {
@@ -3398,38 +3398,8 @@
             });
             if (meChanged) await saveMasterEntries();
 
-            // 3. All khata:day:* entries
-            try {
-                const keys = await getAllKeys();
-                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:'));
-                for (const key of dayKeys) {
-                    const v = await storageGet(key);
-                    if (!v) continue;
-                    let dayObj = JSON.parse(v);
-                    let changed = false;
-                    (dayObj.income || []).forEach(e => {
-                        if (e.category && e.category.toLowerCase() === oldLower) {
-                            e.category = newTrimmed;
-                            changed = true;
-                        }
-                    });
-                    (dayObj.expense || []).forEach(e => {
-                        if (e.category && e.category.toLowerCase() === oldLower) {
-                            e.category = newTrimmed;
-                            changed = true;
-                        }
-                    });
-                    if (changed) await storageSet(key, JSON.stringify(dayObj));
-                }
-            } catch (e) { console.error('Error updating day records for category rename:', e); }
-
-            // 4. Update current dayData in memory
-            (dayData.income || []).forEach(e => {
-                if (e.category && e.category.toLowerCase() === oldLower) e.category = newTrimmed;
-            });
-            (dayData.expense || []).forEach(e => {
-                if (e.category && e.category.toLowerCase() === oldLower) e.category = newTrimmed;
-            });
+            // NOTE: Existing day entries are NOT renamed — only the master list changes.
+            // This preserves historical data as originally entered.
 
             // 5. Update khata:hidden_sugg if applicable
             try {
@@ -3491,38 +3461,8 @@
             });
             if (meChanged) await saveMasterEntries();
 
-            // 3. All khata:day:* entries
-            try {
-                const keys = await getAllKeys();
-                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:'));
-                for (const key of dayKeys) {
-                    const v = await storageGet(key);
-                    if (!v) continue;
-                    let dayObj = JSON.parse(v);
-                    let changed = false;
-                    (dayObj.income || []).forEach(e => {
-                        if (e.master && e.master.toLowerCase() === oldLower) {
-                            e.master = newTrimmed;
-                            changed = true;
-                        }
-                    });
-                    (dayObj.expense || []).forEach(e => {
-                        if (e.master && e.master.toLowerCase() === oldLower) {
-                            e.master = newTrimmed;
-                            changed = true;
-                        }
-                    });
-                    if (changed) await storageSet(key, JSON.stringify(dayObj));
-                }
-            } catch (e) { console.error('Error updating day records for master rename:', e); }
-
-            // 4. Update current dayData in memory
-            (dayData.income || []).forEach(e => {
-                if (e.master && e.master.toLowerCase() === oldLower) e.master = newTrimmed;
-            });
-            (dayData.expense || []).forEach(e => {
-                if (e.master && e.master.toLowerCase() === oldLower) e.master = newTrimmed;
-            });
+            // NOTE: Historical day entries are NOT renamed — only the master list changes.
+            // This preserves data exactly as originally entered.
 
             // 5. Update khata:hidden_sugg if applicable
             try {
@@ -3942,43 +3882,17 @@
                 }
             } catch (e) { }
 
-            // 4. All khata:day:* entries
-            try {
-                const keys = await getAllKeys();
-                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:'));
-                for (const key of dayKeys) {
-                    const v = await storageGet(key);
-                    if (!v) continue;
-                    let dayObj = JSON.parse(v);
-                    let changed = false;
-                    (dayObj.income || []).forEach(e => { if (e.name && e.name.toLowerCase() === oldLower) { e.name = newName; changed = true; } });
-                    (dayObj.expense || []).forEach(e => { if (e.name && e.name.toLowerCase() === oldLower) { e.name = newName; changed = true; } });
-                    if (changed) await storageSet(key, JSON.stringify(dayObj));
-                }
-            } catch (e) { }
-
-            // 5. khata:acc:auto: key (rename)
-            try {
-                const autoVal = await storageGet('khata:acc:auto:' + oldLower);
-                if (autoVal) {
-                    await storageSet('khata:acc:auto:' + newName.toLowerCase(), autoVal);
-                    await storageRemove('khata:acc:auto:' + oldLower);
-                }
-            } catch (e) { }
+            // NOTE: Historical day entries are NOT renamed — only the master list changes.
+            // This preserves data exactly as originally entered.
 
             // Refresh UI
-            await loadDay();
-            await loadPrevNet();
-            renderIncome();
-            renderExpense();
-            renderTotals();
             await rebuildWorkerDatalist();
             if ($('expName') && $('expName').value.toLowerCase() === oldLower) {
                 $('expName').value = newName;
                 checkAndAutoPopulateMaster();
             }
             try { syncChannel.postMessage({ type: 'day-updated' }); } catch (e) { }
-            setStatus(`Renamed "${oldName}" → "${newName}" on all pages.`, false);
+            setStatus(`Renamed "${oldName}" → "${newName}".`, false);
         }
 
         async function renderNameListContainer() {
@@ -4911,9 +4825,8 @@
                 renderExpense();
                 renderTotals();
                 await saveDay();
+                // saveDay() already broadcasts day-updated; no extra postMessage needed
             }
-
-            try { syncChannel.postMessage({ type: 'day-updated' }); } catch (e) { }
 
             closeModal();
             setStatus(`Saved changes for "${name}".`, false);
