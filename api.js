@@ -1812,6 +1812,12 @@
 
     // ── ACCOUNT WIDGET & MODAL INJECTION ──
     function renderAccountWidget() {
+        if (typeof window !== 'undefined') {
+            const p = (window.location.pathname || '').toLowerCase();
+            if (p.includes('history') || p.includes('khata') || (document.title && (document.title.toLowerCase().includes('history') || document.title.toLowerCase().includes('khata'))) || document.querySelector('.hist-header') || document.querySelector('.accounts-view')) {
+                return;
+            }
+        }
         const isVercelHost = window.location.hostname.includes('vercel.app');
         const activeUname = getActiveUser();
         const displayName = capitalize(activeUname);
