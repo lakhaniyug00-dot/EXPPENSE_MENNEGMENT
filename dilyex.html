@@ -4512,34 +4512,35 @@
             const fromVal = $('repFilterFrom') ? $('repFilterFrom').value : '';
             const toVal = $('repFilterTo') ? $('repFilterTo').value : '';
 
-            // Build set of names allowed by category filter
-            let catFilteredNames = null;
+            // Build lookup: name → assigned category from masterEntries (Master is single source of truth!)
+            const nameToCategory = new Map();
+            masterEntries.forEach(m => {
+                if (m && m.name && m.category) {
+                    nameToCategory.set(m.name.trim().toLowerCase(), m.category.trim().toLowerCase());
+                }
+            });
+            const workerSet = new Set((workers || []).map(w => (w || '').trim().toLowerCase()));
+
+            function getEffectiveCategory(rawName, entryCat) {
+                const key = (rawName || '').trim().toLowerCase();
+                // 1. Master entry category ALWAYS wins
+                if (nameToCategory.has(key) && nameToCategory.get(key)) {
+                    return nameToCategory.get(key);
+                }
+                // 2. Fall back to entry's stored category
+                if (entryCat && String(entryCat).trim()) {
+                    return String(entryCat).trim().toLowerCase();
+                }
+                // 3. Fall back to workers list
+                if (workerSet.has(key)) {
+                    return 'factory karigar';
+                }
+                return '';
+            }
+
             let lowerCatFilters = new Set();
             if (repCatFilters.size > 0) {
                 lowerCatFilters = new Set(Array.from(repCatFilters).map(c => c.trim().toLowerCase()));
-                catFilteredNames = new Set();
-                // Build a lookup: name → assigned category from masterEntries
-                const nameToCategory = new Map();
-                masterEntries.forEach(m => {
-                    if (m.name) nameToCategory.set(m.name.trim().toLowerCase(), (m.category || '').trim().toLowerCase());
-                });
-                masterEntries.forEach(m => {
-                    if (m.name && m.category && lowerCatFilters.has(m.category.trim().toLowerCase())) {
-                        catFilteredNames.add(m.name.trim().toLowerCase());
-                    }
-                });
-                // Also include workers that have NO masterEntry (unassigned) when Factory Karigar filter is on
-                if (lowerCatFilters.has('factory karigar')) {
-                    workers.forEach(w => {
-                        if (!w) return;
-                        const wLower = w.trim().toLowerCase();
-                        // Only add if NOT assigned to a different category
-                        const assignedCat = nameToCategory.get(wLower) || '';
-                        if (!assignedCat || assignedCat === 'factory karigar') {
-                            catFilteredNames.add(wLower);
-                        }
-                    });
-                }
             }
 
             function fmtD(dKey) {
@@ -4567,13 +4568,9 @@
             function getRecord(rawName, entryCat) {
                 const nm = (rawName || '—').trim();
                 const key = nm.toLowerCase();
-                if (catFilteredNames !== null) {
-                    const matchByName = catFilteredNames.has(key);
-                    const matchByCat = entryCat && lowerCatFilters.has(String(entryCat).trim().toLowerCase());
-                    if (!matchByName && !matchByCat) return null;
-                    if (matchByCat && !catFilteredNames.has(key)) {
-                        catFilteredNames.add(key);
-                    }
+                if (lowerCatFilters.size > 0) {
+                    const effCat = getEffectiveCategory(rawName, entryCat);
+                    if (!lowerCatFilters.has(effCat)) return null;
                 }
                 if (!byName.has(key)) {
                     byName.set(key, { name: nm, inc: 0, exp: 0, dates: new Set() });
