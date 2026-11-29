@@ -2198,7 +2198,9 @@
         let dayData = { income: [], expense: [] };
         let prevNetCarry = null;
         let categories = ['Factory Karigar', 'Factory Expense'];
-        let masters = ['Weaving', 'Dyeing', 'Finishing', 'Other'];
+        // Sub-categories stored separately per category
+        let mastersMap = {}; // { 'factory karigar': [...], 'factory expense': [...], ... }
+        let masters = [];   // current view — always equals mastersMap[getCurrentCatKey()]
         let workers = [];
 
         // ── Entry form type state ──
@@ -2441,8 +2443,37 @@
             categories = ['Factory Karigar', ...categories.filter(c => c !== 'Factory Karigar')];
         }
         async function saveCategories() { await storageSet('khata:categories', JSON.stringify(categories)); }
-        async function loadMasters() { try { const v = await storageGet('khata:masters'); if (v) { const p = JSON.parse(v); if (Array.isArray(p) && p.length) masters = p; } } catch (e) { } }
-        async function saveMasters() { await storageSet('khata:masters', JSON.stringify(masters)); }
+        // Returns the lowercase category key for the currently selected category
+        function getCurrentCatKey() {
+            const el = $('expCat');
+            return el ? (el.value || '').toLowerCase().trim() : '';
+        }
+        async function loadMasters() {
+            try {
+                const v = await storageGet('khata:masters_map');
+                if (v) { mastersMap = JSON.parse(v) || {}; }
+            } catch (e) {}
+            // Migrate old flat list → seed Factory Karigar if not yet set
+            try {
+                const old = await storageGet('khata:masters');
+                if (old) {
+                    const arr = JSON.parse(old);
+                    if (Array.isArray(arr) && arr.length) {
+                        if (!mastersMap['factory karigar'] || !mastersMap['factory karigar'].length)
+                            mastersMap['factory karigar'] = arr;
+                    }
+                }
+            } catch (e) {}
+            // Defaults
+            if (!mastersMap['factory karigar']) mastersMap['factory karigar'] = [];
+            if (!mastersMap['factory expense']) mastersMap['factory expense'] = ['Weaving', 'Dyeing', 'Finishing', 'Other'];
+            masters = mastersMap[getCurrentCatKey()] || [];
+        }
+        async function saveMasters() {
+            const key = getCurrentCatKey();
+            mastersMap[key] = masters;
+            await storageSet('khata:masters_map', JSON.stringify(mastersMap));
+        }
         async function loadWorkers() { try { const v = await storageGet('khata:workers'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) workers = p; } } catch (e) { } }
         async function saveWorkers() { await storageSet('khata:workers', JSON.stringify(workers)); }
         async function addWorkerIfNew(name) {
@@ -3740,6 +3771,7 @@
                             });
                         }
                     }
+                    masters = mastersMap[getCurrentCatKey()] || [];
                     masters = masters.filter(x => x !== currentOldMaster);
                     await saveMasters();
                     rebuildMasterSelect();
@@ -3761,6 +3793,7 @@
             renderCatListContainer();
         }
         function rebuildMasterSelect() {
+            masters = mastersMap[getCurrentCatKey()] || [];
             if ($('expMaster')) $('expMaster').innerHTML = '<option value="">-- Select Sub Category --</option>' + masters.map(m => `<option value="${escHtml(m)}">${escHtml(m)}</option>`).join('');
             renderMasterListContainer();
         }
@@ -4139,6 +4172,8 @@
                 }
             }
             if ($('expenseFields')) $('expenseFields').style.display = 'none';
+            // Reload sub-category list for the newly selected category
+            rebuildMasterSelect();
         }
 
         $('masterBtn').addEventListener('click', openModal);
@@ -4676,6 +4711,7 @@
             if (window.AppAPI && typeof AppAPI.untrackDeletedName === 'function') {
                 await AppAPI.untrackDeletedName(val);
             }
+            masters = mastersMap[getCurrentCatKey()] || [];
             if (!masters.includes(val)) { masters.push(val); await saveMasters(); }
             rebuildMasterSelect(); $('expMaster').value = val; $('masterNewInput').value = ''; togglePanel('masterAddPanel', 'masterPlusBtn');
         }
@@ -4720,6 +4756,7 @@
             const typedMaster = ($('masterNewInput') ? $('masterNewInput').value : '').trim();
             if (!master && typedMaster) {
                 master = typedMaster;
+                masters = mastersMap[getCurrentCatKey()] || [];
                 if (!masters.includes(master)) {
                     masters.push(master);
                     await saveMasters();
