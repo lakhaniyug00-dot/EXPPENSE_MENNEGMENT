@@ -392,6 +392,20 @@
                 }
                 try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
             }
+            else if (entry.source === 'accounting_year') {
+                const yr = p.yearRecord || p.raw;
+                if (yr && yr.id) {
+                    const raw = await storageGet('khata:years_records_list');
+                    let list = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+                    if (!Array.isArray(list)) list = [];
+                    if (!list.some(y => y.id === yr.id)) {
+                        list.push(yr);
+                        list.sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+                        await storageSet('khata:years_records_list', JSON.stringify(list));
+                    }
+                }
+                try { syncChannel.postMessage({ type: 'year-changed', senderTab: window.TAB_ID }); } catch (e) { }
+            }
 
             history.splice(idx, 1);
             await saveHistory(history);

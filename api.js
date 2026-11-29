@@ -11,10 +11,15 @@
 
     // Base API URL with intelligent multi-device discovery
     let API_BASE = (() => {
+        const loc = typeof window !== 'undefined' ? window.location : null;
+        if (!loc) return 'http://localhost:5000';
+        if (loc.protocol === 'https:' || loc.hostname.includes('vercel.app')) {
+            try { localStorage.removeItem('app_server_url'); } catch (e) { }
+            return '';
+        }
         const saved = (localStorage.getItem('app_server_url') || '').trim().replace(/\/+$/, '');
-        if (saved) return saved;
+        if (saved && !saved.startsWith('https:') && loc.protocol === 'http:') return saved;
 
-        const loc = window.location;
         if (loc.port === '5000' || (!loc.port && loc.hostname && loc.protocol.startsWith('http') && !loc.hostname.includes('localhost') && !loc.hostname.includes('127.0.0.1'))) {
             return '';
         }
@@ -1075,7 +1080,11 @@
             this.updateUi();
 
             // Health check with smart candidate probing across network
-            const candidates = [
+            const isHttps = window.location.protocol === 'https:' || window.location.hostname.includes('vercel.app');
+            const candidates = isHttps ? [
+                '',
+                API_BASE && API_BASE.startsWith('https:') ? API_BASE : ''
+            ].filter((v, idx, arr) => arr.indexOf(v) === idx) : [
                 API_BASE,
                 '',
                 'http://localhost:5000',
@@ -1109,7 +1118,7 @@
                 isDbConnected = healthData.database === 'connected' || healthData.database === 'fallback_cloud_ready';
                 isConfigured = Boolean(healthData.configured);
 
-                this.updateStatusBadge(isDbConnected ? 'synced' : 'offline', isDbConnected ? '📊 Excel Saved: C:\\Expense_Data' : 'Offline (Local Only)');
+                this.updateStatusBadge(isDbConnected ? 'synced' : 'offline');
 
                 if (isDbConnected) {
                     await this.syncUserDataFromBackend();

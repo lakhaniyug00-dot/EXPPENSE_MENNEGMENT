@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=2.6"></script>
+    <script src="api.js?v=3.0"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -1907,6 +1907,11 @@
                             title="Complete this year and start new year with blank Rojmel while keeping names">
                             ✓ Complete Year
                         </button>
+                        <button type="button" id="deleteYearBtn"
+                            style="background:#fee2e2;color:#b91c1c;border:1.5px solid #f87171;padding:8px 12px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;transition:all 0.2s ease;display:inline-flex;align-items:center;gap:4px;"
+                            title="Delete selected accounting year / પસંદ કરેલ વર્ષ ડિલીટ કરો">
+                            🗑 Delete Year
+                        </button>
                     </div>
                     <div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">
                         વર્ષ બદલવાથી આખા સાઇટનો ડેટા એ વર્ષ મુજબ દેખાશે. Complete Year કરવાથી ચાલુ વર્ષ સેવ રહેશે અને
@@ -3275,6 +3280,86 @@
 
             } catch (e) {
                 console.error(e);
+            }
+        }
+
+        async function handleDeleteYear() {
+            const sel = $('masterYearSelect');
+            if (!sel) return;
+            const selectedId = (sel.value || '').trim();
+            if (!selectedId || selectedId === '__add__') {
+                alert('કૃપા કરી ડિલીટ કરવા માટે વર્ષ પસંદ કરો.');
+                return;
+            }
+
+            const yearsList = await getYearsRecordsList();
+            if (!yearsList || yearsList.length <= 1) {
+                alert('ઓછામાં ઓછું એક નાણાકીય વર્ષ હોવું જરૂરી છે. આ વર્ષ ડિલીટ કરી શકાશે નહીં.');
+                return;
+            }
+
+            const targetYear = yearsList.find(y => y.id === selectedId);
+            if (!targetYear) {
+                alert('પસંદ કરેલ વર્ષ મળ્યું નથી.');
+                return;
+            }
+
+            const yearTitle = targetYear.title || targetYear.id;
+            const dateRangeStr = (targetYear.startDate && targetYear.endDate)
+                ? `${formatDateCompact(targetYear.startDate)} થી ${formatDateCompact(targetYear.endDate)}`
+                : '';
+
+            const confirmMsg = `શું તમે ખરેખર નાણાકીય વર્ષ "${yearTitle}" ડિલીટ કરવા માંગો છો?\n\n` +
+                (dateRangeStr ? `તારીખ: ${dateRangeStr}\n\n` : '') +
+                `• આ વર્ષ લિસ્ટમાંથી દૂર થઈ જશે.\n` +
+                `• જો આ ચાલુ વર્ષ હશે તો બીજા વર્ષ પર સ્વિચ થઈ જશે.\n\n` +
+                `શું આગળ વધવું છે?`;
+
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                // 1. Remove from years records list
+                const updatedList = yearsList.filter(y => y.id !== selectedId);
+                const listStr = JSON.stringify(updatedList);
+                await storageSet('khata:years_records_list', listStr);
+                localStorage.setItem('khata:years_records_list', listStr);
+
+                // 2. Register tombstone and record deleted in history
+                if (window.AppAPI && typeof window.AppAPI.recordDeleted === 'function') {
+                    await window.AppAPI.recordDeleted({
+                        source: 'accounting_year',
+                        type: 'year',
+                        title: `Year: ${yearTitle}`,
+                        date: targetYear.startDate || toKey(new Date()),
+                        amount: 0,
+                        note: `Accounting Year ${yearTitle} (${dateRangeStr || 'No dates'})`,
+                        yearRecord: targetYear
+                    });
+                }
+                if (window.AppAPI && typeof window.AppAPI.trackDeletedId === 'function') {
+                    await window.AppAPI.trackDeletedId('year_' + targetYear.id);
+                }
+
+                // 3. If active year was deleted, switch to first available year
+                const curInfo = await getActiveYearInfo();
+                const wasActive = (curInfo && curInfo.id === selectedId) || (activeAccountingYear === selectedId);
+
+                if (wasActive) {
+                    const fallback = updatedList[0];
+                    await switchYear(fallback.id);
+                } else {
+                    await loadYearInModal();
+                }
+
+                try {
+                    syncChannel.postMessage({ type: 'year-deleted', yearId: selectedId, senderTab: window.TAB_ID });
+                } catch (e) { }
+
+                setStatus(`વર્ષ "${yearTitle}" ડિલીટ થઈ ગયું.`, false);
+                alert(`વર્ષ "${yearTitle}" સફળતાપૂર્વક ડિલીટ થઈ ગયું.`);
+            } catch (err) {
+                console.error('[Delete Year Error]', err);
+                alert('વર્ષ ડિલીટ કરવામાં સમસ્યા આવી: ' + (err.message || err));
             }
         }
 
@@ -4857,6 +4942,9 @@
         }
         if ($('completeYearBtn')) {
             $('completeYearBtn').addEventListener('click', handleCompleteYear);
+        }
+        if ($('deleteYearBtn')) {
+            $('deleteYearBtn').addEventListener('click', handleDeleteYear);
         }
         if ($('headerYearBadge')) {
             $('headerYearBadge').addEventListener('click', () => openYearModal(false));
