@@ -1171,12 +1171,27 @@
                     <button class="btn-action btn-print no-print" onclick="window.print()">🖨️ Print</button>
                 </div>
             </div>
+
+            <!-- PASARVO WORKERS SECTION -->
+            <div class="table-card no-print" id="pasarvoWorkersCard" style="margin-bottom: 20px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--paper);border-top-left-radius:12px;border-top-right-radius:12px;">
+                    <div style="font-weight:800;font-size:13.5px;color:var(--ink);display:flex;align-items:center;gap:8px;">
+                        <span>🧵</span> PASARVO WORKERS (પાસરવા કારીગરો · NO SLIP)
+                        <span id="pasarvoWorkersBadge" style="background:var(--moss-bg);color:var(--moss);padding:2px 8px;border-radius:12px;font-size:11px;font-weight:800;border:1px solid var(--moss);">0</span>
+                    </div>
+                    <span style="font-size:11.5px;color:var(--ink-soft);font-weight:600;">Master માં 'Pasarvo (No Slips)' પસંદ કરેલા કારીગરો</span>
+                </div>
+                <div id="pasarvoWorkersContainer" style="padding:14px;">
+                    <!-- Rendered dynamically -->
+                </div>
+            </div>
+
             <div class="ph-sheet-tabs" id="phSheetTabs"></div>
             <div class="ph-wrap">
                 <div>
                     <div class="table-card">
                         <div class="ph-meta">
-                            <label>Name<input class="cell-edit" id="phName"
+                            <label>Name<input class="cell-edit" id="phName" list="phPasarvoDatalist"
                                     oninput="phSetMeta('name', this.value)"></label>
                             <label>From<input class="cell-edit" id="phFrom" placeholder="dd/mm/yy"
                                     oninput="phSetMeta('from', this.value)"></label>
@@ -1624,6 +1639,14 @@
             return str.includes('rokad') || str.includes('રોકડ') || str.includes('રોકડી');
         }
 
+        function isPasarvo(item) {
+            if (!item) return false;
+            const str = (typeof item === 'string') ? item.toLowerCase() : [
+                item.category, item.master, item.subCategory, item.fixedLabel, item.pagarType, item.name
+            ].filter(Boolean).join(' ').toLowerCase();
+            return str.includes('pasarvo') || str.includes('પાસરવો') || str.includes('pasarvano');
+        }
+
         function isFactoryKarigarCategory(cat) {
             if (!cat) return false;
             const c = String(cat).trim().toLowerCase();
@@ -1632,9 +1655,12 @@
             return c === 'factory karigar' || c === 'ફેક્ટરી કારીગર' || c.includes('karigar') || c.includes('કારીગર');
         }
 
+        let pasarvoKhataWorkers = [];
+
         async function getKhataMasterWorkers() {
             const fixSet = new Set();
             const opSet = new Set();
+            const pasarvoList = [];
 
             try {
                 const mastersRaw = await storageGet('khata:master_entries');
@@ -1646,21 +1672,35 @@
                         // DO NOT ADD ROKADI KARIGAR TO SLIPS
                         if (isRokadi(m)) return;
 
-                        // ONLY include workers categorized as Factory Karigar in Master
-                        const cat = m.category || '';
-                        if (!isFactoryKarigarCategory(cat)) return;
-
                         const nm = m.name.trim();
                         if (isRokadi(nm)) return;
 
                         const fl = String(m.fixedLabel || '').toLowerCase();
                         const type = String(m.pagarType || '').toLowerCase()
-                            || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
+                            || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : (fl.includes('pasarvo') || fl.includes('પાસરવો')) ? 'pasarvo' : '');
 
                         if (type === 'rokadi' || isRokadi(fl) || isRokadi(type)) {
                             // Rokadi karigar -> DO NOT ADD TO SLIPS
                             return;
                         }
+
+                        // Check if marked as Pasarvo (No Slips)
+                        if (type === 'pasarvo' || isPasarvo(fl) || isPasarvo(type) || isPasarvo(nm) || isPasarvo(m)) {
+                            // Pasarvo karigar -> DO NOT ADD TO OP/FIX SLIPS
+                            if (!pasarvoList.some(p => p.name.toLowerCase() === nm.toLowerCase())) {
+                                pasarvoList.push({
+                                    name: nm,
+                                    master: m.master || m.subCategory || '',
+                                    category: m.category || '',
+                                    fixedLabel: m.fixedLabel || 'Pasarvo (No Slips)'
+                                });
+                            }
+                            return;
+                        }
+
+                        // ONLY include workers categorized as Factory Karigar in Master
+                        const cat = m.category || '';
+                        if (!isFactoryKarigarCategory(cat)) return;
 
                         if (type === 'fix') {
                             fixSet.add(nm);
@@ -1672,9 +1712,9 @@
                 }
             } catch (e) { }
 
-            // Ensure no Rokadi name slipped into either set
-            Array.from(fixSet).forEach(n => { if (isRokadi(n)) fixSet.delete(n); });
-            Array.from(opSet).forEach(n => { if (isRokadi(n)) opSet.delete(n); });
+            // Ensure no Rokadi or Pasarvo name slipped into either set
+            Array.from(fixSet).forEach(n => { if (isRokadi(n) || isPasarvo(n)) fixSet.delete(n); });
+            Array.from(opSet).forEach(n => { if (isRokadi(n) || isPasarvo(n)) opSet.delete(n); });
 
             // a name can only be in one list (Fix wins if conflict)
             const fixLower = new Set(Array.from(fixSet).map(n => n.toLowerCase()));
@@ -1682,7 +1722,12 @@
 
             const fixList = Array.from(fixSet).sort();
             const opList = Array.from(opSet).sort();
-            return { allWorkers: Array.from(new Set([...opList, ...fixList])).sort(), opWorkers: opList, fixWorkers: fixList };
+            return {
+                allWorkers: Array.from(new Set([...opList, ...fixList])).sort(),
+                opWorkers: opList,
+                fixWorkers: fixList,
+                pasarvoWorkers: pasarvoList
+            };
         }
 
         async function fetchWorkerUpadFromKhata(workerName) {
@@ -1762,34 +1807,35 @@
 
         async function syncAllKhataData() {
             try {
-                const { allWorkers, opWorkers, fixWorkers } = await getKhataMasterWorkers();
+                const { allWorkers, opWorkers, fixWorkers, pasarvoWorkers } = await getKhataMasterWorkers();
                 allKhataWorkers = allWorkers;
                 opKhataWorkers = opWorkers;
                 fixKhataWorkers = fixWorkers;
+                pasarvoKhataWorkers = pasarvoWorkers || [];
 
                 const fixWorkerSet = new Set(fixWorkers.map(w => w.toLowerCase()));
                 const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
                 const allKarigarSet = new Set(allWorkers.map(w => w.toLowerCase()));
 
-                // 1. Move or clean up mismatched or rokadi workers in existing slips:
-                // Operator Slips: clear if moved to Fix Pagar, is a Rokadi Karigar, or no longer a Factory Karigar
+                // 1. Move or clean up mismatched, rokadi, or pasarvo workers in existing slips:
+                // Operator Slips: clear if moved to Fix Pagar, is a Rokadi/Pasarvo Karigar, or no longer a Factory Karigar
                 opSlipsData.forEach(slip => {
                     if (slip.name && !slip.name.startsWith('Operator #')) {
                         const norm = slip.name.trim().toLowerCase();
-                        if (isRokadi(slip.name) || fixWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
-                            // Rokadi, or moved to Fix, or not a Factory Karigar -> Clear Operator slip
+                        if (isRokadi(slip.name) || isPasarvo(slip.name) || fixWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                            // Rokadi, Pasarvo, or moved to Fix, or not a Factory Karigar -> Clear Operator slip
                             slip.name = '';
                             slip.duties = [];
                         }
                     }
                 });
 
-                // Fix Slips: clear if moved to Daily Pagar, is a Rokadi Karigar, or no longer a Factory Karigar
+                // Fix Slips: clear if moved to Daily Pagar, is a Rokadi/Pasarvo Karigar, or no longer a Factory Karigar
                 fixSlipsData.forEach(slip => {
                     if (slip.name && !slip.name.startsWith('Fix Worker #')) {
                         const norm = slip.name.trim().toLowerCase();
-                        if (isRokadi(slip.name) || opWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
-                            // Rokadi, or moved to Daily, or not a Factory Karigar -> Clear Fix slip
+                        if (isRokadi(slip.name) || isPasarvo(slip.name) || opWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                            // Rokadi, Pasarvo, or moved to Daily, or not a Factory Karigar -> Clear Fix slip
                             slip.name = '';
                             slip.salary = 0;
                             slip.duties = [];
@@ -2831,6 +2877,7 @@
 
         function phRender() {
             phLoad();
+            renderPasarvoWorkers();
             if (!phData.sheets.length) phData.sheets.push({ label: 'new', name: '', from: '', to: '', rows: [], upad: [] });
             if (phData.active >= phData.sheets.length) phData.active = 0;
             const sh = phCur();
@@ -2891,6 +2938,102 @@
                 <tr><td>TOTAL</td><td class="num">${phInr(total)}</td></tr>
                 <tr><td>UPAD</td><td class="num" style="color:var(--rust);">${phInr(upad)}</td></tr>
                 <tr class="ph-baki"><td>BAKI HISAB</td><td class="num">${baki < 0 ? '-' : ''}${phInr(Math.abs(baki))}</td></tr>`;
+        }
+
+        async function renderPasarvoWorkers() {
+            const container = document.getElementById('pasarvoWorkersContainer');
+            const badge = document.getElementById('pasarvoWorkersBadge');
+            if (!container) return;
+
+            const list = pasarvoKhataWorkers || [];
+            if (badge) badge.textContent = list.length;
+
+            // Also populate datalist for phName
+            let dl = document.getElementById('phPasarvoDatalist');
+            if (!dl) {
+                dl = document.createElement('datalist');
+                dl.id = 'phPasarvoDatalist';
+                document.body.appendChild(dl);
+            }
+            dl.innerHTML = list.map(w => `<option value="${phEsc(w.name)}">${phEsc(w.name)} (${phEsc(w.master || 'Pasarvo')})</option>`).join('');
+
+            if (!list.length) {
+                container.innerHTML = `
+                    <div style="text-align:center;color:var(--ink-soft);padding:14px;font-size:13px;">
+                        હાલમાં કોઈ કારીગર <b>Pasarvo (No Slips)</b> તરીકે નોંધાયેલ નથી.<br>
+                        <span style="font-size:11.5px;color:var(--ink-faint);">Rojmel માં Master બટન દબાવી Factory Karigar માટે Pagar Type માં 'Pasarvo (No Slips / પાસરવો)' પસંદ કરો.</span>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = '<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));gap:12px;">';
+            for (const w of list) {
+                let totalUpad = 0;
+                try {
+                    const upadList = await fetchWorkerUpadFromKhata(w.name);
+                    totalUpad = upadList.reduce((sum, u) => sum + (parseFloat(u.amount) || 0), 0);
+                } catch (e) { }
+
+                const isCurrent = phCur() && phCur().name && phCur().name.trim().toLowerCase() === w.name.trim().toLowerCase();
+
+                html += `
+                    <div style="background:${isCurrent ? 'var(--moss-bg)' : 'var(--bg)'};border:1.5px solid ${isCurrent ? 'var(--moss)' : 'var(--line)'};border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                            <div>
+                                <div style="font-weight:800;font-size:15px;color:var(--ink);">${phEsc(w.name)}</div>
+                                <div style="font-size:11px;color:var(--ink-soft);font-weight:600;margin-top:2px;">
+                                    ${w.master ? `<span style="background:var(--paper);border:1px solid var(--line);padding:2px 6px;border-radius:4px;">${phEsc(w.master)}</span>` : '<span style="background:var(--paper);border:1px solid var(--line);padding:2px 6px;border-radius:4px;">Pasarvo</span>'}
+                                    <span style="background:#FFF0EA;color:var(--rust);border:1px solid #F5C6B8;padding:2px 6px;border-radius:4px;margin-left:4px;">No Slips</span>
+                                </div>
+                            </div>
+                            <div style="display:flex;gap:6px;flex-shrink:0;">
+                                <button class="btn-action" style="padding:4px 10px;font-size:11.5px;background:${isCurrent ? 'var(--moss)' : 'var(--paper-card)'};color:${isCurrent ? '#fff' : 'var(--moss)'};border:1.5px solid var(--moss);" onclick="phUseWorker('${phEsc(w.name)}')">
+                                    ${isCurrent ? '✓ Active in Sheet' : '📝 Use in Sheet'}
+                                </button>
+                                <button class="btn-action" style="padding:4px 8px;font-size:11.5px;background:var(--paper-card);color:var(--ink);border:1px solid var(--line);" title="Add New Sheet for ${phEsc(w.name)}" onclick="phAddSheetForWorker('${phEsc(w.name)}')">
+                                    + Sheet
+                                </button>
+                            </div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;background:var(--paper);padding:6px 10px;border-radius:6px;font-size:12px;border:1px dashed var(--line);">
+                            <span style="color:var(--ink-soft);font-weight:600;">Rojmel Upad:</span>
+                            <span style="font-family:'JetBrains Mono',monospace;font-weight:700;color:var(--rust);">₹ ${totalUpad.toLocaleString('en-IN')}</span>
+                        </div>
+                    </div>
+                `;
+            }
+            html += '</div>';
+            container.innerHTML = html;
+        }
+
+        function phUseWorker(wName) {
+            if (!wName) return;
+            const sh = phCur();
+            if (sh) {
+                sh.name = wName;
+                const nameInp = document.getElementById('phName');
+                if (nameInp) nameInp.value = wName;
+                phSave();
+                phRender();
+            }
+        }
+
+        function phAddSheetForWorker(wName) {
+            if (!wName) return;
+            phLoad();
+            const newLabel = wName.split(' ')[0] || ('Sheet ' + (phData.sheets.length + 1));
+            phData.sheets.push({
+                label: newLabel,
+                name: wName,
+                from: '',
+                to: '',
+                rows: phData.rates.slice(0, 5).map(r => ({ q: r.q, tar: 0, rid: 0, beam: 0 })),
+                upad: []
+            });
+            phData.active = phData.sheets.length - 1;
+            phSave();
+            phRender();
         }
 
         function phSelect(i) { phData.active = i; phSave(); phRender(); }

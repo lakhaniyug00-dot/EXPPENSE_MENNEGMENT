@@ -1375,6 +1375,7 @@
                         <option value="daily">Daily Pagar (Operator/Karigar)</option>
                         <option value="fix">Fix Pagar (Fixed Salary)</option>
                         <option value="rokadi">Rokadi Karigar (No Slips / રોકડી)</option>
+                        <option value="pasarvo">Pasarvo (No Slips / પાસરવો)</option>
                     </select>
                 </div>
                 <div>
@@ -2355,7 +2356,7 @@
                 if (amt && $('expAmount') && !$('expAmount').value.trim()) $('expAmount').value = amt;
                 // understand entries saved from Rojmel (fixedLabel) as well
                 const fl = String(found.fixedLabel || '').toLowerCase();
-                const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
+                const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : (fl.includes('pasarvo') || fl.includes('પાસરવો')) ? 'pasarvo' : (fl.includes('rokad') || fl.includes('રોકડ')) ? 'rokadi' : '');
                 if ($('expPagarType') && type) $('expPagarType').value = type;
                 if (saveChangeBtn) saveChangeBtn.style.display = 'block';
             } else {
@@ -2650,13 +2651,19 @@
                 (category && (category.toLowerCase().includes('rokad') || category.includes('રોકડ') || category.includes('રોકડી'))) ||
                 (master && (master.toLowerCase().includes('rokad') || master.includes('રોકડ') || master.includes('રોકડી'))) ||
                 (name && (name.toLowerCase().includes('rokad') || name.includes('રોકડ') || name.includes('રોકડી')));
+            const isPasarvoWorker = pagarType === 'pasarvo' ||
+                (category && (category.toLowerCase().includes('pasarvo') || category.includes('પાસરવો'))) ||
+                (master && (master.toLowerCase().includes('pasarvo') || master.includes('પાસરવો'))) ||
+                (name && (name.toLowerCase().includes('pasarvo') || name.includes('પાસરવો')));
 
             if (isRokadiWorker) {
                 pagarType = 'rokadi';
+            } else if (isPasarvoWorker) {
+                pagarType = 'pasarvo';
             } else if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
                 pagarType = 'daily';
             }
-            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : '';
+            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : pagarType === 'pasarvo' ? 'Pasarvo (No Slips)' : '';
 
             masterEntries = masterEntries.filter(m => m && m.name && m.name.toLowerCase() !== name.toLowerCase());
             const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', note, _type: 'income', _dateKey: toKey(new Date()) };

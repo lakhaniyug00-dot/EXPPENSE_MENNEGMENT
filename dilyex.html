@@ -1975,6 +1975,7 @@
                         <option value="Daily Pagar">Daily Pagar (Operator Slips)</option>
                         <option value="Fix Pagar">Fix Pagar (Fix Slips)</option>
                         <option value="Rokadi Karigar">Rokadi Karigar (No Slips / રોકડી)</option>
+                        <option value="Pasarvo (No Slips)">Pasarvo (No Slips / પાસરવો)</option>
                     </select>
                     <div id="pagarAmountWrap" style="display:none;margin-top:8px;">
                         <input type="number" id="expPagarAmount" placeholder="Enter Pagar Amount (₹)" min="0"
@@ -4153,11 +4154,15 @@
                     $('expMaster').value = found.master;
                     if ($('subCatBlock')) $('subCatBlock').style.display = 'block';
                 }
-                // FIX: also understand entries saved from Khata Book (pagarType = 'fix' / 'daily' / 'rokadi')
-                const fl = found.fixedLabel || (found.pagarType === 'fix' ? 'Fix Pagar' : found.pagarType === 'daily' ? 'Daily Pagar' : found.pagarType === 'rokadi' ? 'Rokadi Karigar' : '');
+                // FIX: also understand entries saved from Khata Book (pagarType = 'fix' / 'daily' / 'rokadi' / 'pasarvo')
+                let fl = found.fixedLabel || (found.pagarType === 'fix' ? 'Fix Pagar' : found.pagarType === 'daily' ? 'Daily Pagar' : found.pagarType === 'rokadi' ? 'Rokadi Karigar' : found.pagarType === 'pasarvo' ? 'Pasarvo (No Slips)' : '');
                 if (fl && $('expFixed')) {
+                    if (fl.toLowerCase().includes('pasarvo') || fl.includes('પાસરવો')) {
+                        fl = 'Pasarvo (No Slips)';
+                    }
                     $('expFixed').value = fl;
-                    if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = (fl !== 'Rokadi Karigar') ? 'block' : 'none';
+                    const isNoSlip = fl === 'Rokadi Karigar' || fl.includes('Pasarvo') || fl.includes('No Slips');
+                    if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = isNoSlip ? 'none' : 'block';
                     if ($('expPagarAmount') && (found.pagarAmount || found.amount)) $('expPagarAmount').value = found.pagarAmount || found.amount;
                 }
                 // Note always blank — user types fresh each day
@@ -4721,8 +4726,9 @@
         if ($('masterPlusBtn')) $('masterPlusBtn').addEventListener('click', async () => { togglePanel('masterAddPanel', 'masterPlusBtn'); await renderMasterListContainer(); });
         if ($('expFixed')) $('expFixed').addEventListener('change', () => {
             const val = $('expFixed').value;
-            if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = val ? 'block' : 'none';
-            if (!val && $('expPagarAmount')) $('expPagarAmount').value = '';
+            const isNoSlip = val === 'Rokadi Karigar' || val.includes('Pasarvo') || val.includes('No Slips');
+            if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = (val && !isNoSlip) ? 'block' : 'none';
+            if ((!val || isNoSlip) && $('expPagarAmount')) $('expPagarAmount').value = '';
         });
         async function saveCatNew() {
             const val = $('catNewInput').value.trim(); if (!val) return;
@@ -4808,16 +4814,22 @@
                 err.textContent = 'Enter a name.'; err.style.display = 'block'; return;
             }
 
-            // Pagar type: 'fix' → Fix Pagar slips, 'daily' → Operator slips, 'rokadi' → No slips
-            let pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : fixedLabel === 'Rokadi Karigar' ? 'rokadi' : '';
+            // Pagar type: 'fix' → Fix Pagar slips, 'daily' → Operator slips, 'rokadi' → No slips, 'pasarvo' → Pasarvo (No Slips)
+            let pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : (fixedLabel === 'Rokadi Karigar' || fixedLabel.includes('Rokadi')) ? 'rokadi' : (fixedLabel.includes('Pasarvo') || fixedLabel.includes('પાસરવો')) ? 'pasarvo' : '';
             const isRokadiWorker = fixedLabel === 'Rokadi Karigar' ||
                 (category && (category.toLowerCase().includes('rokad') || category.includes('રોકડ') || category.includes('રોકડી'))) ||
                 (master && (master.toLowerCase().includes('rokad') || master.includes('રોકડ') || master.includes('રોકડી'))) ||
                 (name && (name.toLowerCase().includes('rokad') || name.includes('રોકડ') || name.includes('રોકડી')));
+            const isPasarvoWorker = fixedLabel.toLowerCase().includes('pasarvo') || fixedLabel.includes('પાસરવો') ||
+                (master && (master.toLowerCase().includes('pasarvo') || master.includes('પાસરવો'))) ||
+                (name && (name.toLowerCase().includes('pasarvo') || name.includes('પાસરવો')));
 
             if (isRokadiWorker) {
                 pagarType = 'rokadi';
                 if (!fixedLabel) fixedLabel = 'Rokadi Karigar';
+            } else if (isPasarvoWorker) {
+                pagarType = 'pasarvo';
+                if (!fixedLabel) fixedLabel = 'Pasarvo (No Slips)';
             } else if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
                 pagarType = 'daily';
                 if (!fixedLabel) fixedLabel = 'Daily Pagar';
