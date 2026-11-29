@@ -1376,6 +1376,7 @@
                         <option value="fix">Fix Pagar (Fixed Salary)</option>
                         <option value="rokadi">Rokadi Karigar (No Slips / રોકડી)</option>
                         <option value="pasarvo">Pasarvo (No Slips / પાસરવો)</option>
+                        <option value="mending">Mending (No Slips / મેન્ડિંગ)</option>
                     </select>
                 </div>
                 <div>
@@ -2356,7 +2357,7 @@
                 if (amt && $('expAmount') && !$('expAmount').value.trim()) $('expAmount').value = amt;
                 // understand entries saved from Rojmel (fixedLabel) as well
                 const fl = String(found.fixedLabel || '').toLowerCase();
-                const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : (fl.includes('pasarvo') || fl.includes('પાસરવો')) ? 'pasarvo' : (fl.includes('rokad') || fl.includes('રોકડ')) ? 'rokadi' : '');
+                const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : (fl.includes('pasarvo') || fl.includes('પાસરવો')) ? 'pasarvo' : (fl.includes('mending') || fl.includes('મેન્ડિંગ')) ? 'mending' : (fl.includes('rokad') || fl.includes('રોકડ')) ? 'rokadi' : '');
                 if ($('expPagarType') && type) $('expPagarType').value = type;
                 if (saveChangeBtn) saveChangeBtn.style.display = 'block';
             } else {
@@ -2655,15 +2656,18 @@
                 (category && (category.toLowerCase().includes('pasarvo') || category.includes('પાસરવો'))) ||
                 (master && (master.toLowerCase().includes('pasarvo') || master.includes('પાસરવો'))) ||
                 (name && (name.toLowerCase().includes('pasarvo') || name.includes('પાસરવો')));
+            const isMendingWorker = pagarType === 'mending' || (category && (category.toLowerCase().includes('mending (no slip') || category.includes('મેન્ડિંગ')));
 
             if (isRokadiWorker) {
                 pagarType = 'rokadi';
             } else if (isPasarvoWorker) {
                 pagarType = 'pasarvo';
+            } else if (isMendingWorker) {
+                pagarType = 'mending';
             } else if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
                 pagarType = 'daily';
             }
-            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : pagarType === 'pasarvo' ? 'Pasarvo (No Slips)' : '';
+            const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : pagarType === 'pasarvo' ? 'Pasarvo (No Slips)' : pagarType === 'mending' ? 'Mending (No Slips)' : '';
 
             masterEntries = masterEntries.filter(m => m && m.name && m.name.toLowerCase() !== name.toLowerCase());
             const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', note, _type: 'income', _dateKey: toKey(new Date()) };
