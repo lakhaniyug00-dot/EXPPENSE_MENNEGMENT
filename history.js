@@ -228,6 +228,20 @@
         const entry = history[idx];
         const p = entry.payload || {};
 
+        // Untrack from tombstone sets so the restored item or name is not filtered out
+        if (window.AppAPI) {
+            if (p.item && p.item.id && typeof AppAPI.untrackDeletedId === 'function') {
+                await AppAPI.untrackDeletedId(p.item.id);
+            }
+            if (entry.id && typeof AppAPI.untrackDeletedId === 'function') {
+                await AppAPI.untrackDeletedId(entry.id);
+            }
+            const nameToUntrack = entry.title || (p && (p.name || p.category || p.master));
+            if (nameToUntrack && typeof AppAPI.untrackDeletedName === 'function') {
+                await AppAPI.untrackDeletedName(nameToUntrack);
+            }
+        }
+
         try {
             if (entry.source === 'rojmel_income' || entry.source === 'rojmel_expense') {
                 const dateKey = p.dateKey || entry.entryDate;

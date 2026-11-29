@@ -2437,7 +2437,17 @@
         async function saveMasters() { await storageSet('khata:masters', JSON.stringify(masters)); }
         async function loadWorkers() { try { const v = await storageGet('khata:workers'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) workers = p; } } catch (e) { } }
         async function saveWorkers() { await storageSet('khata:workers', JSON.stringify(workers)); }
-        async function addWorkerIfNew(name) { if (name && !workers.includes(name)) { workers.push(name); await saveWorkers(); } }
+        async function addWorkerIfNew(name) {
+            if (name) {
+                if (window.AppAPI && typeof AppAPI.untrackDeletedName === 'function') {
+                    await AppAPI.untrackDeletedName(name);
+                }
+                if (!workers.includes(name)) {
+                    workers.push(name);
+                    await saveWorkers();
+                }
+            }
+        }
 
         let masterEntries = [];
         async function loadMasterEntries() { try { const v = await storageGet('khata:master_entries'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) masterEntries = p; } } catch (e) { } }
@@ -2719,7 +2729,25 @@
                 });
             });
             w.querySelectorAll('.del').forEach(btn => btn.addEventListener('click', async () => {
-                dayData.income = dayData.income.filter(e => e.id !== btn.dataset.id);
+                const id = btn.dataset.id;
+                const item = dayData.income.find(e => e.id === id);
+                if (item && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
+                    await AppAPI.recordDeleted({
+                        source: 'rojmel_income',
+                        title: item.name || 'Income Entry',
+                        amount: item.amount,
+                        amountType: 'inc',
+                        entryDate: toKey(currentDate),
+                        fromLabel: 'Rojmel · Aavak',
+                        category: item.category || '',
+                        subCategory: item.master || '',
+                        note: item.note || '',
+                        payload: { item, type: 'income', dateKey: toKey(currentDate) }
+                    });
+                } else if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
+                    await AppAPI.trackDeletedId(id);
+                }
+                dayData.income = dayData.income.filter(e => e.id !== id);
                 renderIncome(); renderTotals(); await saveDay();
             }));
             // Add Entry button lives OUTSIDE the scrollable rows
@@ -2778,7 +2806,25 @@
                 });
             });
             w.querySelectorAll('.del').forEach(btn => btn.addEventListener('click', async () => {
-                dayData.expense = dayData.expense.filter(e => e.id !== btn.dataset.id);
+                const id = btn.dataset.id;
+                const item = dayData.expense.find(e => e.id === id);
+                if (item && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
+                    await AppAPI.recordDeleted({
+                        source: 'rojmel_expense',
+                        title: item.name || 'Expense Entry',
+                        amount: item.amount,
+                        amountType: 'exp',
+                        entryDate: toKey(currentDate),
+                        fromLabel: 'Rojmel · Javak',
+                        category: item.category || '',
+                        subCategory: item.master || '',
+                        note: item.note || '',
+                        payload: { item, type: 'expense', dateKey: toKey(currentDate) }
+                    });
+                } else if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
+                    await AppAPI.trackDeletedId(id);
+                }
+                dayData.expense = dayData.expense.filter(e => e.id !== id);
                 renderExpense(); renderTotals(); await saveDay();
             }));
             // Add Entry button lives OUTSIDE the scrollable rows
@@ -3524,6 +3570,18 @@
                 delBtn.addEventListener('click', async (e) => {
                     e.stopPropagation();
                     if (!confirm(`Delete category "${currentOldCat}"?`)) return;
+                    if (window.AppAPI) {
+                        if (typeof AppAPI.trackDeletedName === 'function') await AppAPI.trackDeletedName(currentOldCat);
+                        if (typeof AppAPI.recordDeleted === 'function') {
+                            await AppAPI.recordDeleted({
+                                source: 'category',
+                                title: currentOldCat,
+                                entryDate: toKey(currentDate),
+                                fromLabel: 'Master · Category',
+                                payload: { category: currentOldCat }
+                            });
+                        }
+                    }
                     categories = categories.filter(c => c !== currentOldCat);
                     await saveCategories();
                     rebuildCatSelect();
@@ -3642,6 +3700,18 @@
                 delBtn.addEventListener('click', async (e) => {
                     e.stopPropagation();
                     if (!confirm(`Delete sub category "${currentOldMaster}"?`)) return;
+                    if (window.AppAPI) {
+                        if (typeof AppAPI.trackDeletedName === 'function') await AppAPI.trackDeletedName(currentOldMaster);
+                        if (typeof AppAPI.recordDeleted === 'function') {
+                            await AppAPI.recordDeleted({
+                                source: 'master_subcat',
+                                title: currentOldMaster,
+                                entryDate: toKey(currentDate),
+                                fromLabel: 'Master · Sub Category',
+                                payload: { master: currentOldMaster }
+                            });
+                        }
+                    }
                     masters = masters.filter(x => x !== currentOldMaster);
                     await saveMasters();
                     rebuildMasterSelect();
@@ -3670,22 +3740,40 @@
             if (!targetName) return;
             if (!skipConfirm && !confirm(`Delete "${targetName}" and remove all its data across all pages?`)) return;
 
-            const lower = targetName.toLowerCase();
+            const lower = targetName.toLowerCase().trim();
 
-            workers = workers.filter(w => w && w.toLowerCase() !== lower);
+            if (window.AppAPI) {
+                if (typeof AppAPI.trackDeletedName === 'function') {
+                    await AppAPI.trackDeletedName(targetName);
+                }
+                if (typeof AppAPI.recordDeleted === 'function') {
+                    await AppAPI.recordDeleted({
+                        source: 'worker_account',
+                        title: targetName,
+                        entryDate: toKey(currentDate),
+                        fromLabel: 'Master · Name',
+                        payload: { name: targetName }
+                    });
+                }
+            }
+
+            workers = workers.filter(w => w && w.toLowerCase().trim() !== lower);
             await saveWorkers();
 
-            masterEntries = masterEntries.filter(m => m.name && m.name.toLowerCase() !== lower);
+            masterEntries = masterEntries.filter(m => m.name && m.name.toLowerCase().trim() !== lower);
             await saveMasterEntries();
 
             try {
                 const accsRaw = await storageGet('khata:accounts');
                 if (accsRaw) {
                     let accs = JSON.parse(accsRaw) || [];
-                    const toDelete = accs.filter(a => a.name && a.name.toLowerCase() === lower);
-                    accs = accs.filter(a => a.name && a.name.toLowerCase() !== lower);
+                    const toDelete = accs.filter(a => a.name && a.name.toLowerCase().trim() === lower);
+                    accs = accs.filter(a => a.name && a.name.toLowerCase().trim() !== lower);
                     await storageSet('khata:accounts', JSON.stringify(accs));
                     for (const a of toDelete) {
+                        if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
+                            await AppAPI.trackDeletedId(a.id);
+                        }
                         await storageRemove('khata:acc:' + a.id);
                     }
                 }
@@ -3705,12 +3793,22 @@
                     let changed = false;
                     if (dayObj.income) {
                         const before = dayObj.income.length;
-                        dayObj.income = dayObj.income.filter(e => e.name && e.name.toLowerCase() !== lower);
+                        dayObj.income.forEach(e => {
+                            if (e.name && e.name.toLowerCase().trim() === lower && e.id && window.AppAPI && AppAPI.trackDeletedId) {
+                                AppAPI.trackDeletedId(e.id);
+                            }
+                        });
+                        dayObj.income = dayObj.income.filter(e => !e.name || e.name.toLowerCase().trim() !== lower);
                         if (dayObj.income.length !== before) changed = true;
                     }
                     if (dayObj.expense) {
                         const before = dayObj.expense.length;
-                        dayObj.expense = dayObj.expense.filter(e => e.name && e.name.toLowerCase() !== lower);
+                        dayObj.expense.forEach(e => {
+                            if (e.name && e.name.toLowerCase().trim() === lower && e.id && window.AppAPI && AppAPI.trackDeletedId) {
+                                AppAPI.trackDeletedId(e.id);
+                            }
+                        });
+                        dayObj.expense = dayObj.expense.filter(e => !e.name || e.name.toLowerCase().trim() !== lower);
                         if (dayObj.expense.length !== before) changed = true;
                     }
                     if (changed) {
@@ -3979,6 +4077,7 @@
             const val = ($('expName') ? $('expName').value : '').trim();
             const saveChangeBtn = $('saveChangeBtn');
             if (!val) {
+                if ($('nameRemoveBtn')) $('nameRemoveBtn').style.display = 'none';
                 if ($('entrySave')) $('entrySave').textContent = 'Add Master';
                 if (saveChangeBtn) saveChangeBtn.style.display = 'none';
                 if ($('expCat')) $('expCat').value = '';
@@ -3988,6 +4087,7 @@
                 updateCategoryFields();
                 return;
             }
+            if ($('nameRemoveBtn')) $('nameRemoveBtn').style.display = 'inline-block';
             const found = masterEntries.find(m => m.name && m.name.toLowerCase() === val.toLowerCase());
             if (found) {
                 if (found.category && $('expCat')) {
@@ -4040,6 +4140,12 @@
         if ($('expName')) {
             $('expName').addEventListener('input', checkAndAutoPopulateMaster);
             $('expName').addEventListener('change', checkAndAutoPopulateMaster);
+        }
+        if ($('nameRemoveBtn')) {
+            $('nameRemoveBtn').addEventListener('click', async () => {
+                const val = ($('expName') ? $('expName').value : '').trim();
+                if (val) await deleteWorkerOrAccountName(val);
+            });
         }
 
         /* ── EDIT AMOUNT MODAL ── */
@@ -4558,6 +4664,9 @@
 
         async function saveMasterNew() {
             const val = $('masterNewInput').value.trim(); if (!val) return;
+            if (window.AppAPI && typeof AppAPI.untrackDeletedName === 'function') {
+                await AppAPI.untrackDeletedName(val);
+            }
             if (!masters.includes(val)) { masters.push(val); await saveMasters(); }
             rebuildMasterSelect(); $('expMaster').value = val; $('masterNewInput').value = ''; togglePanel('masterAddPanel', 'masterPlusBtn');
         }
@@ -4634,6 +4743,11 @@
             } else {
                 const entry = { id: uid(), category, master, name, amount: 0, fixedLabel, pagarType, pagarAmount, note, _type: 'income', _dateKey: toKey(currentDate) };
                 masterEntries.push(entry);
+            }
+            if (window.AppAPI && typeof AppAPI.untrackDeletedName === 'function') {
+                if (name) await AppAPI.untrackDeletedName(name);
+                if (category) await AppAPI.untrackDeletedName(category);
+                if (master) await AppAPI.untrackDeletedName(master);
             }
             await saveMasterEntries();
             await addWorkerIfNew(name);

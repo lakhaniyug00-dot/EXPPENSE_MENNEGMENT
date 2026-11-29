@@ -6,7 +6,8 @@
     { "source": "/", "destination": "/dilyex.html" },
     { "source": "/dilyex", "destination": "/dilyex.html" },
     { "source": "/khata", "destination": "/khata.html" },
-    { "source": "/pagar", "destination": "/pagar.html" }
+    { "source": "/pagar", "destination": "/pagar.html" },
+    { "source": "/history", "destination": "/history.html" }
   ],
   "headers": [
     {

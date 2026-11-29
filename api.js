@@ -90,6 +90,31 @@
         }
     }
 
+    function flushPendingQueue() {
+        const u = getActiveUser();
+        if (!isBackendActive || !isDbConnected || !u) return;
+        const keys = Object.keys(pendingSaveQueue);
+        if (!keys.length) return;
+        const items = {};
+        keys.forEach(k => {
+            if (pendingSaveQueue[k]) items[k] = pendingSaveQueue[k].val;
+        });
+        if (!Object.keys(items).length) return;
+        try {
+            fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                method: 'POST',
+                headers: getHeaders(),
+                body: JSON.stringify({ items }),
+                keepalive: true
+            }).catch(() => { });
+        } catch (e) { }
+    }
+
+    if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', flushPendingQueue);
+        window.addEventListener('beforeunload', flushPendingQueue);
+    }
+
     function capitalize(s) {
         if (!s) return '';
         return s.charAt(0).toUpperCase() + s.slice(1);
@@ -469,7 +494,7 @@
                 pendingSaveQueue[key].val = parsedVal;
             }
 
-            processSaveQueue(u, key);
+            return processSaveQueue(u, key);
         },
 
         remove: async function (key) {
@@ -521,11 +546,66 @@
             return Array.from(keySet);
         },
 
-        // Smart non-destructive bidirectional merge: ensures local entries are never wiped by older remote data
-        smartMergeValue: function (key, localVal, remoteVal) {
-            if (localVal === null || localVal === undefined || localVal === '') return remoteVal;
-            if (remoteVal === null || remoteVal === undefined || remoteVal === '') return localVal;
+        // ── PERSISTENT DELETION TOMBSTONES ──
+        getDeletedIdsSet: function () {
+            const u = getActiveUser() || 'valam';
+            const prefix = `u:${u}:`;
+            let raw = localStorage.getItem(prefix + 'khata:deleted_ids');
+            if (raw === null && u === 'valam') raw = localStorage.getItem('khata:deleted_ids');
+            if (raw) {
+                try {
+                    const arr = JSON.parse(raw);
+                    if (Array.isArray(arr)) return new Set(arr.map(String));
+                } catch (e) { }
+            }
+            return new Set();
+        },
 
+        saveDeletedIdsSet: function (set) {
+            const u = getActiveUser() || 'valam';
+            const prefix = `u:${u}:`;
+            const arr = Array.from(set || []);
+            const str = JSON.stringify(arr);
+            try {
+                localStorage.setItem(prefix + 'khata:deleted_ids', str);
+                if (u === 'valam') localStorage.setItem('khata:deleted_ids', str);
+            } catch (e) { }
+            if (this.set) {
+                this.set('khata:deleted_ids', arr);
+            }
+        },
+
+        getDeletedNamesSet: function () {
+            const u = getActiveUser() || 'valam';
+            const prefix = `u:${u}:`;
+            let raw = localStorage.getItem(prefix + 'khata:deleted_names');
+            if (raw === null && u === 'valam') raw = localStorage.getItem('khata:deleted_names');
+            if (raw) {
+                try {
+                    const arr = JSON.parse(raw);
+                    if (Array.isArray(arr)) return new Set(arr.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+                } catch (e) { }
+            }
+            return new Set();
+        },
+
+        saveDeletedNamesSet: function (set) {
+            const u = getActiveUser() || 'valam';
+            const prefix = `u:${u}:`;
+            const arr = Array.from(set || []);
+            const str = JSON.stringify(arr);
+            try {
+                localStorage.setItem(prefix + 'khata:deleted_names', str);
+                if (u === 'valam') localStorage.setItem('khata:deleted_names', str);
+            } catch (e) { }
+            if (this.set) {
+                this.set('khata:deleted_names', arr);
+            }
+        },
+
+        // Smart non-destructive bidirectional merge: ensures local entries are never wiped by older remote data,
+        // while strictly respecting deletion tombstones so deleted items/names never reappear.
+        smartMergeValue: function (key, localVal, remoteVal) {
             let lParsed = localVal;
             if (typeof localVal === 'string') {
                 try { lParsed = JSON.parse(localVal); } catch (e) { lParsed = localVal; }
@@ -535,12 +615,88 @@
                 try { rParsed = JSON.parse(remoteVal); } catch (e) { rParsed = remoteVal; }
             }
 
+            // Deleted tombstones: union them so deletions across all devices are merged & preserved
+            if (key === 'khata:deleted_ids') {
+                const s = new Set();
+                if (Array.isArray(lParsed)) lParsed.forEach(x => { if (x) s.add(String(x)); });
+                if (Array.isArray(rParsed)) rParsed.forEach(x => { if (x) s.add(String(x)); });
+                return Array.from(s);
+            }
+            if (key === 'khata:deleted_names') {
+                const s = new Set();
+                if (Array.isArray(lParsed)) lParsed.forEach(x => { if (x) s.add(String(x).trim().toLowerCase()); });
+                if (Array.isArray(rParsed)) rParsed.forEach(x => { if (x) s.add(String(x).trim().toLowerCase()); });
+                return Array.from(s);
+            }
+            if (key === 'khata:deleted_history') {
+                const histMap = new Map();
+                if (Array.isArray(lParsed)) lParsed.forEach(e => { if (e && e.hid) histMap.set(e.hid, e); });
+                if (Array.isArray(rParsed)) rParsed.forEach(e => { if (e && e.hid && !histMap.has(e.hid)) histMap.set(e.hid, e); });
+                const combined = Array.from(histMap.values());
+                combined.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+                return combined.slice(0, 500);
+            }
+
+            const delIds = this.getDeletedIdsSet();
+            const delNames = this.getDeletedNamesSet();
+
+            // If localVal is absent/empty, filter remoteVal against tombstones before adopting
+            if (localVal === null || localVal === undefined || localVal === '') {
+                if (remoteVal === null || remoteVal === undefined || remoteVal === '') return null;
+                if (Array.isArray(rParsed)) {
+                    if (key.includes('workers') || key.includes('categories') || key.includes('masters')) {
+                        return rParsed.filter(x => typeof x === 'string' && x.trim() && !delNames.has(x.trim().toLowerCase()));
+                    }
+                    if (key.includes('master_entries') || key.includes('accounts') || key.startsWith('khata:acc:')) {
+                        return rParsed.filter(item => {
+                            if (!item) return false;
+                            const nameKey = (item.name || '').trim().toLowerCase();
+                            const idKey = String(item.id || '').trim();
+                            if (nameKey && delNames.has(nameKey)) return false;
+                            if (idKey && delIds.has(idKey)) return false;
+                            return true;
+                        });
+                    }
+                    return rParsed.filter(item => {
+                        if (item && typeof item === 'object') {
+                            const nameKey = (item.name || '').trim().toLowerCase();
+                            const idKey = String(item.id || '').trim();
+                            if (nameKey && delNames.has(nameKey)) return false;
+                            if (idKey && delIds.has(idKey)) return false;
+                        }
+                        return true;
+                    });
+                }
+                if (key.startsWith('khata:day:') && typeof rParsed === 'object') {
+                    const cleanArr = arr => (arr || []).filter(e => {
+                        if (!e) return false;
+                        const idStr = String(e.id || '').trim();
+                        const nameStr = (e.name || '').trim().toLowerCase();
+                        if (idStr && delIds.has(idStr)) return false;
+                        if (nameStr && delNames.has(nameStr)) return false;
+                        return true;
+                    });
+                    return {
+                        income: cleanArr(rParsed.income),
+                        expense: cleanArr(rParsed.expense)
+                    };
+                }
+                return remoteVal;
+            }
+
+            if (remoteVal === null || remoteVal === undefined || remoteVal === '') return localVal;
+
             // String arrays (e.g. workers, categories, masters)
             if (Array.isArray(lParsed) && Array.isArray(rParsed)) {
                 if (key.includes('workers') || key.includes('categories') || key.includes('masters')) {
                     const set = new Set();
                     [...rParsed, ...lParsed].forEach(item => {
-                        if (typeof item === 'string' && item.trim()) set.add(item.trim());
+                        if (typeof item === 'string' && item.trim()) {
+                            const trimmed = item.trim();
+                            if (!delNames.has(trimmed.toLowerCase())) {
+                                set.add(trimmed);
+                            }
+                        }
                     });
                     return Array.from(set);
                 }
@@ -549,11 +705,19 @@
                     const map = new Map();
                     rParsed.forEach(item => {
                         if (!item) return;
+                        const nameKey = (item.name || '').trim().toLowerCase();
+                        const idKey = String(item.id || '').trim();
+                        if (nameKey && delNames.has(nameKey)) return;
+                        if (idKey && delIds.has(idKey)) return;
                         const k = (item.id || item.name || '').trim().toLowerCase();
                         if (k) map.set(k, item);
                     });
                     lParsed.forEach(item => {
                         if (!item) return;
+                        const nameKey = (item.name || '').trim().toLowerCase();
+                        const idKey = String(item.id || '').trim();
+                        if (nameKey && delNames.has(nameKey)) return;
+                        if (idKey && delIds.has(idKey)) return;
                         const k = (item.name || item.id || '').trim().toLowerCase();
                         if (k) {
                             const prev = map.get(k) || {};
@@ -566,6 +730,12 @@
                 const seen = new Set();
                 const merged = [];
                 [...rParsed, ...lParsed].forEach(item => {
+                    if (item && typeof item === 'object') {
+                        const idKey = String(item.id || '').trim();
+                        const nameKey = (item.name || '').trim().toLowerCase();
+                        if (idKey && delIds.has(idKey)) return;
+                        if (nameKey && delNames.has(nameKey)) return;
+                    }
                     const idStr = (item && typeof item === 'object') ? (item.id || item.name || JSON.stringify(item)) : String(item);
                     if (!seen.has(idStr)) {
                         seen.add(idStr);
@@ -579,9 +749,20 @@
             if (key.startsWith('khata:day:') && typeof lParsed === 'object' && typeof rParsed === 'object') {
                 const mergeItems = (remoteArr, localArr) => {
                     const map = new Map();
-                    (remoteArr || []).forEach(e => { if (e && e.id) map.set(e.id, e); });
+                    (remoteArr || []).forEach(e => {
+                        if (!e) return;
+                        const idStr = String(e.id || '').trim();
+                        const nameStr = (e.name || '').trim().toLowerCase();
+                        if (idStr && delIds.has(idStr)) return;
+                        if (nameStr && delNames.has(nameStr)) return;
+                        if (e.id) map.set(e.id, e);
+                    });
                     (localArr || []).forEach(e => {
                         if (!e) return;
+                        const idStr = String(e.id || '').trim();
+                        const nameStr = (e.name || '').trim().toLowerCase();
+                        if (idStr && delIds.has(idStr)) return;
+                        if (nameStr && delNames.has(nameStr)) return;
                         if (e.id && map.has(e.id)) {
                             map.set(e.id, { ...map.get(e.id), ...e });
                         } else if (e.id) {
@@ -604,8 +785,11 @@
                     const list = [];
                     const count = Math.max((rSlips || []).length, (lSlips || []).length, 36);
                     for (let i = 0; i < count; i++) {
-                        const r = (rSlips && rSlips[i]) ? rSlips[i] : null;
-                        const l = (lSlips && lSlips[i]) ? lSlips[i] : null;
+                        let r = (rSlips && rSlips[i]) ? rSlips[i] : null;
+                        let l = (lSlips && lSlips[i]) ? lSlips[i] : null;
+                        if (r && r.name && delNames.has(r.name.trim().toLowerCase())) r = null;
+                        if (l && l.name && delNames.has(l.name.trim().toLowerCase())) l = null;
+
                         if (l && l.name && !l.name.startsWith('Operator #') && !l.name.startsWith('Fix Worker #')) {
                             list.push(l);
                         } else if (r && r.name && !r.name.startsWith('Operator #') && !r.name.startsWith('Fix Worker #')) {
@@ -617,13 +801,24 @@
                     return list;
                 };
 
+                const cleanDuties = dutiesObj => {
+                    if (!dutiesObj || typeof dutiesObj !== 'object') return {};
+                    const cleaned = {};
+                    Object.keys(dutiesObj).forEach(wName => {
+                        if (!delNames.has(wName.trim().toLowerCase())) {
+                            cleaned[wName] = dutiesObj[wName];
+                        }
+                    });
+                    return cleaned;
+                };
+
                 return {
                     globalCompanyName: lParsed.globalCompanyName || rParsed.globalCompanyName || 'TAPU FAB',
                     ratesData: (lParsed.ratesData && lParsed.ratesData.length) ? lParsed.ratesData : (rParsed.ratesData || []),
                     opSlipsData: mergeSlips(rParsed.opSlipsData, lParsed.opSlipsData),
                     fixSlipsData: mergeSlips(rParsed.fixSlipsData, lParsed.fixSlipsData),
-                    opWorkerDuties: { ...(rParsed.opWorkerDuties || {}), ...(lParsed.opWorkerDuties || {}) },
-                    fixWorkerDuties: { ...(rParsed.fixWorkerDuties || {}), ...(lParsed.fixWorkerDuties || {}) }
+                    opWorkerDuties: cleanDuties({ ...(rParsed.opWorkerDuties || {}), ...(lParsed.opWorkerDuties || {}) }),
+                    fixWorkerDuties: cleanDuties({ ...(rParsed.fixWorkerDuties || {}), ...(lParsed.fixWorkerDuties || {}) })
                 };
             }
 
@@ -650,6 +845,22 @@
                         const remoteData = data.data;
                         const payloadToPush = {};
 
+                        // 0. Ensure deleted tombstones from remote are merged into local first
+                        if (remoteData['khata:deleted_ids']) {
+                            const curLocal = localStorage.getItem(prefix + 'khata:deleted_ids') || (u === 'valam' ? localStorage.getItem('khata:deleted_ids') : null);
+                            const mergedIds = this.smartMergeValue('khata:deleted_ids', curLocal, remoteData['khata:deleted_ids']);
+                            const strIds = JSON.stringify(mergedIds);
+                            localStorage.setItem(prefix + 'khata:deleted_ids', strIds);
+                            if (u === 'valam') localStorage.setItem('khata:deleted_ids', strIds);
+                        }
+                        if (remoteData['khata:deleted_names']) {
+                            const curLocal = localStorage.getItem(prefix + 'khata:deleted_names') || (u === 'valam' ? localStorage.getItem('khata:deleted_names') : null);
+                            const mergedNames = this.smartMergeValue('khata:deleted_names', curLocal, remoteData['khata:deleted_names']);
+                            const strNames = JSON.stringify(mergedNames);
+                            localStorage.setItem(prefix + 'khata:deleted_names', strNames);
+                            if (u === 'valam') localStorage.setItem('khata:deleted_names', strNames);
+                        }
+
                         // 1. Process all remote keys with smart merge against local
                         Object.keys(remoteData).forEach(k => {
                             const rVal = remoteData[k];
@@ -658,6 +869,8 @@
                             let finalVal = rVal;
                             if (localRaw !== null && localRaw !== undefined) {
                                 finalVal = this.smartMergeValue(k, localRaw, rVal);
+                            } else {
+                                finalVal = this.smartMergeValue(k, null, rVal);
                             }
 
                             const strVal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
@@ -666,12 +879,22 @@
                                 localStorage.setItem(k, strVal);
                             }
 
-                            // If local had additions that need saving back to cloud
+                            // If local had additions or cleaned out deletions, push back to cloud
                             const rStr = typeof rVal === 'object' ? JSON.stringify(rVal) : String(rVal);
                             if (strVal !== rStr) {
                                 payloadToPush[k] = finalVal;
                             }
                         });
+
+                        // Ensure local tombstones are included in payloadToPush
+                        const curDelIds = this.getDeletedIdsSet();
+                        if (curDelIds.size > 0) {
+                            payloadToPush['khata:deleted_ids'] = Array.from(curDelIds);
+                        }
+                        const curDelNames = this.getDeletedNamesSet();
+                        if (curDelNames.size > 0) {
+                            payloadToPush['khata:deleted_names'] = Array.from(curDelNames);
+                        }
 
                         // 2. Preserve & push any local keys that were NOT in remoteData
                         for (let i = 0; i < localStorage.length; i++) {
@@ -764,6 +987,23 @@
                         const appliedKeys = [];
                         if (keys.length > 0) {
                             const prefix = `u:${u}:`;
+
+                            // 0. Process remote tombstones first if present
+                            if (json.data['khata:deleted_ids']) {
+                                const cur = localStorage.getItem(prefix + 'khata:deleted_ids') || (u === 'valam' ? localStorage.getItem('khata:deleted_ids') : null);
+                                const m = this.smartMergeValue('khata:deleted_ids', cur, json.data['khata:deleted_ids']);
+                                const s = JSON.stringify(m);
+                                localStorage.setItem(prefix + 'khata:deleted_ids', s);
+                                if (u === 'valam') localStorage.setItem('khata:deleted_ids', s);
+                            }
+                            if (json.data['khata:deleted_names']) {
+                                const cur = localStorage.getItem(prefix + 'khata:deleted_names') || (u === 'valam' ? localStorage.getItem('khata:deleted_names') : null);
+                                const m = this.smartMergeValue('khata:deleted_names', cur, json.data['khata:deleted_names']);
+                                const s = JSON.stringify(m);
+                                localStorage.setItem(prefix + 'khata:deleted_names', s);
+                                if (u === 'valam') localStorage.setItem('khata:deleted_names', s);
+                            }
+
                             keys.forEach(k => {
                                 // Skip keys still being saved
                                 if (pendingSaveQueue[k]) return;
@@ -775,6 +1015,8 @@
                                 let finalVal = val;
                                 if (localRaw !== null && localRaw !== undefined) {
                                     finalVal = this.smartMergeValue(k, localRaw, val);
+                                } else {
+                                    finalVal = this.smartMergeValue(k, null, val);
                                 }
                                 const strVal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
                                 localStorage.setItem(prefix + k, strVal);
@@ -1027,6 +1269,109 @@
 
         openExcelHubModal: function () {
             openExcelHubModal();
+        },
+
+        // ── DELETED TOMBSTONES & HISTORY HELPERS ──
+        getDeletedIds: function () {
+            return Array.from(this.getDeletedIdsSet());
+        },
+
+        getDeletedNames: function () {
+            return Array.from(this.getDeletedNamesSet());
+        },
+
+        trackDeletedId: async function (id) {
+            if (!id) return;
+            const s = this.getDeletedIdsSet();
+            s.add(String(id).trim());
+            this.saveDeletedIdsSet(s);
+        },
+
+        untrackDeletedId: async function (id) {
+            if (!id) return;
+            const s = this.getDeletedIdsSet();
+            s.delete(String(id).trim());
+            this.saveDeletedIdsSet(s);
+        },
+
+        trackDeletedName: async function (name) {
+            if (!name) return;
+            const s = this.getDeletedNamesSet();
+            const clean = String(name).trim().toLowerCase();
+            if (clean) {
+                s.add(clean);
+                this.saveDeletedNamesSet(s);
+            }
+        },
+
+        untrackDeletedName: async function (name) {
+            if (!name) return;
+            const s = this.getDeletedNamesSet();
+            const clean = String(name).trim().toLowerCase();
+            if (clean) {
+                s.delete(clean);
+                this.saveDeletedNamesSet(s);
+            }
+        },
+
+        getHistory: async function () {
+            const u = getActiveUser() || 'valam';
+            const prefix = `u:${u}:`;
+            let raw = localStorage.getItem(prefix + 'khata:deleted_history');
+            if (raw === null && u === 'valam') raw = localStorage.getItem('khata:deleted_history');
+            if (raw !== null) {
+                try {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) return parsed;
+                } catch (e) { }
+            }
+            if (isBackendActive && isDbConnected) {
+                try {
+                    const v = await this.get('khata:deleted_history');
+                    if (v) {
+                        const parsed = typeof v === 'string' ? JSON.parse(v) : v;
+                        if (Array.isArray(parsed)) return parsed;
+                    }
+                } catch (e) { }
+            }
+            return [];
+        },
+
+        saveHistory: async function (list) {
+            const arr = Array.isArray(list) ? list : [];
+            await this.set('khata:deleted_history', JSON.stringify(arr));
+            try {
+                const bc = new BroadcastChannel('khata_sync');
+                bc.postMessage({ type: 'history-updated', senderTab: TAB_ID });
+            } catch (e) { }
+            return arr;
+        },
+
+        recordDeleted: async function (entry) {
+            if (!entry) return;
+            const list = await this.getHistory();
+            const item = {
+                hid: 'h_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7),
+                deletedAt: new Date().toISOString(),
+                ...entry
+            };
+            list.unshift(item);
+            if (list.length > 500) list.length = 500;
+            await this.saveHistory(list);
+
+            // Automatically register tombstones so pollSync & syncUserDataFromBackend never resurrect
+            if (entry.id) {
+                await this.trackDeletedId(entry.id);
+            }
+            if (entry.payload && entry.payload.item && entry.payload.item.id) {
+                await this.trackDeletedId(entry.payload.item.id);
+            }
+            if (entry.source === 'worker_account' || entry.source === 'category' || entry.source === 'master_subcat') {
+                const nameToTrack = entry.title || (entry.payload && (entry.payload.name || entry.payload.category || entry.payload.master));
+                if (nameToTrack) await this.trackDeletedName(nameToTrack);
+            }
+
+            return item;
         }
     };
 

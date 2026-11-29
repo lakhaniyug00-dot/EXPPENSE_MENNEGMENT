@@ -1941,11 +1941,29 @@
 
             const doDelete = async (id, dateStr) => {
                 if (!confirm('Delete this entry?')) return;
+                if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
+                    await AppAPI.trackDeletedId(id);
+                }
                 const dailyKey = 'khata:day:' + dateStr;
                 try {
                     const v = await storageGet(dailyKey);
                     if (v) {
                         let dayData = JSON.parse(v);
+                        const deletedItem = (dayData.income || []).find(e => e.id === id) || (dayData.expense || []).find(e => e.id === id);
+                        if (deletedItem && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
+                            await AppAPI.recordDeleted({
+                                source: 'khata_entry',
+                                title: deletedItem.name || 'Khata Entry',
+                                amount: deletedItem.amount,
+                                amountType: (dayData.income || []).some(e => e.id === id) ? 'inc' : 'exp',
+                                entryDate: dateStr,
+                                fromLabel: 'Khata Book',
+                                category: deletedItem.category || '',
+                                subCategory: deletedItem.master || '',
+                                note: deletedItem.note || '',
+                                payload: { item: deletedItem, dateKey: dateStr }
+                            });
+                        }
                         if (dayData.income) dayData.income = dayData.income.filter(e => e.id !== id);
                         if (dayData.expense) dayData.expense = dayData.expense.filter(e => e.id !== id);
                         await storageSet(dailyKey, JSON.stringify(dayData));
