@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.0"></script>
+    <script src="api.js?v=3.1"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -1616,6 +1616,12 @@
         });
 
         // ── KHATA SYNC ──
+        function isFactoryKarigarCategory(cat) {
+            if (!cat) return false;
+            const c = String(cat).trim().toLowerCase();
+            return c === 'factory karigar' || c === 'ફેક્ટરી કારીગર' || c.includes('karigar') || c.includes('કારીગર');
+        }
+
         async function getKhataMasterWorkers() {
             const fixSet = new Set();
             const opSet = new Set();
@@ -1626,30 +1632,27 @@
                     const masterEntries = JSON.parse(mastersRaw) || [];
                     masterEntries.forEach(m => {
                         if (!m || !m.name || !m.name.trim()) return;
+
+                        // ONLY include workers categorized as Factory Karigar in Master
+                        const cat = m.category || '';
+                        if (!isFactoryKarigarCategory(cat)) return;
+
                         const nm = m.name.trim();
                         const fl = String(m.fixedLabel || '').toLowerCase();
                         const type = String(m.pagarType || '').toLowerCase()
                             || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
-                        if (type === 'fix') fixSet.add(nm);
-                        else opSet.add(nm);
-                    });
-                }
-            } catch (e) { }
 
-            try {
-                const wRaw = await storageGet('khata:workers');
-                if (wRaw) {
-                    const wList = JSON.parse(wRaw) || [];
-                    wList.forEach(w => {
-                        if (w && w.trim()) {
-                            const nm = w.trim();
-                            if (!fixSet.has(nm)) opSet.add(nm);
+                        if (type === 'fix') {
+                            fixSet.add(nm);
+                        } else {
+                            // Daily Pagar (or default for Factory Karigar) -> Operator slips
+                            opSet.add(nm);
                         }
                     });
                 }
             } catch (e) { }
 
-            // a name can only be in one list (Fix wins)
+            // a name can only be in one list (Fix wins if conflict)
             const fixLower = new Set(Array.from(fixSet).map(n => n.toLowerCase()));
             Array.from(opSet).forEach(n => { if (fixLower.has(n.toLowerCase())) opSet.delete(n); });
 
@@ -1740,7 +1743,46 @@
                 opKhataWorkers = opWorkers;
                 fixKhataWorkers = fixWorkers;
 
-                // Auto-assign unassigned fixWorkers to fixSlipsData
+                const fixWorkerSet = new Set(fixWorkers.map(w => w.toLowerCase()));
+                const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
+                const allKarigarSet = new Set(allWorkers.map(w => w.toLowerCase()));
+
+                // 1. Move or clean up mismatched workers in existing slips:
+                // Operator Slips: clear if moved to Fix Pagar or no longer a Factory Karigar
+                opSlipsData.forEach(slip => {
+                    if (slip.name && !slip.name.startsWith('Operator #')) {
+                        const norm = slip.name.trim().toLowerCase();
+                        if (fixWorkerSet.has(norm)) {
+                            // Moved to Fix Pagar! Clear from Operator slip
+                            slip.name = '';
+                            slip.duties = [];
+                        } else if (!allKarigarSet.has(norm)) {
+                            // Not a Factory Karigar in Master
+                            slip.name = '';
+                            slip.duties = [];
+                        }
+                    }
+                });
+
+                // Fix Slips: clear if moved to Daily Pagar or no longer a Factory Karigar
+                fixSlipsData.forEach(slip => {
+                    if (slip.name && !slip.name.startsWith('Fix Worker #')) {
+                        const norm = slip.name.trim().toLowerCase();
+                        if (opWorkerSet.has(norm)) {
+                            // Moved to Daily Pagar! Clear from Fix slip
+                            slip.name = '';
+                            slip.salary = 0;
+                            slip.duties = [];
+                        } else if (!allKarigarSet.has(norm)) {
+                            // Not a Factory Karigar in Master
+                            slip.name = '';
+                            slip.salary = 0;
+                            slip.duties = [];
+                        }
+                    }
+                });
+
+                // 2. Auto-assign unassigned fixWorkers to fixSlipsData
                 for (const workerName of fixWorkers) {
                     const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
                     if (!exists) {
@@ -1751,7 +1793,7 @@
                     }
                 }
 
-                // Auto-assign unassigned opWorkers to opSlipsData
+                // 3. Auto-assign unassigned opWorkers to opSlipsData
                 for (const workerName of opWorkers) {
                     const exists = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
                     if (!exists) {
@@ -1762,7 +1804,7 @@
                     }
                 }
 
-                // Sync upad & master info for Op Slips (MERGING to preserve any manual upad)
+                // 4. Sync upad & master info for Op Slips (MERGING to preserve any manual upad)
                 for (let i = 0; i < opSlipsData.length; i++) {
                     if (opSlipsData[i].name && !opSlipsData[i].name.startsWith('Operator #')) {
                         const khataUpad = await fetchWorkerUpadFromKhata(opSlipsData[i].name);
@@ -1770,7 +1812,7 @@
                     }
                 }
 
-                // Sync upad & master info (Category & Salary) for Fix Slips (MERGING upad)
+                // 5. Sync upad & master info (Category & Salary) for Fix Slips (MERGING upad)
                 for (let i = 0; i < fixSlipsData.length; i++) {
                     if (fixSlipsData[i].name && !fixSlipsData[i].name.startsWith('Fix Worker #')) {
                         const mInfo = await fetchWorkerMasterFromKhata(fixSlipsData[i].name);

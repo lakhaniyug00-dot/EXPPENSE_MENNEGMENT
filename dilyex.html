@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.0"></script>
+    <script src="api.js?v=3.1"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -1970,8 +1970,8 @@
                     </div>
                     <select id="expFixed">
                         <option value="">-- Select Fix / Daily Pagar --</option>
-                        <option value="Fix Pagar">Fix Pagar</option>
-                        <option value="Daily Pagar">Daily Pagar</option>
+                        <option value="Daily Pagar">Daily Pagar (Operator Slips)</option>
+                        <option value="Fix Pagar">Fix Pagar (Fix Slips)</option>
                     </select>
                     <div id="pagarAmountWrap" style="display:none;margin-top:8px;">
                         <input type="number" id="expPagarAmount" placeholder="Enter Pagar Amount (₹)" min="0"
@@ -4815,7 +4815,11 @@
             }
 
             // FIX: Pagar type that pagar.html reads ('fix' → Fix Pagar slips, 'daily' → Operator slips)
-            const pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : '';
+            let pagarType = fixedLabel === 'Fix Pagar' ? 'fix' : fixedLabel === 'Daily Pagar' ? 'daily' : '';
+            if (!pagarType && category.toLowerCase().trim() === 'factory karigar') {
+                pagarType = 'daily';
+                if (!fixedLabel) fixedLabel = 'Daily Pagar';
+            }
 
             const existingIdx = masterEntries.findIndex(m => m.name && m.name.toLowerCase() === name.toLowerCase());
             if (existingIdx !== -1) {
