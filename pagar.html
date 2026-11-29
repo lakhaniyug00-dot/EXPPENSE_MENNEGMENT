@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.5"></script>
+    <script src="api.js?v=3.6"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -2089,7 +2089,8 @@
             const salary = hasWorker ? (Number(slip.salary) || 0) : 0;
             const days = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
             const dailyRate = Math.round(salary / 30);
-            const basePay = Math.round(dailyRate * days);
+            // Count like: salary / 30 * days (e.g. 50000 / 30 * 23)
+            const basePay = Math.round((salary / 30) * days);
             const dutiesTotal = (slip.duties || []).reduce((s, d) => s + ((d.qty || 0) * (d.rate || 0)), 0);
             const gross = basePay + dutiesTotal;
             const isFiltered = Boolean(filter && (filter.from || filter.to));
@@ -2097,7 +2098,7 @@
                 ? (isFiltered ? (slip.upad || []).filter(u => _inDateRange(u.date, filter.from, filter.to)) : (slip.upad || []))
                 : [];
             let totalUpad = upadList.reduce((s, u) => s + Math.abs(Number(u.amount) || 0), 0);
-            return { gross, totalUpad, net: gross - totalUpad, dailyRate, days, salary, filteredUpad: upadList };
+            return { gross, basePay, dutiesTotal, totalUpad, net: gross - totalUpad, dailyRate, days, salary, filteredUpad: upadList };
         }
 
         function navOpPage(dir) {
@@ -2275,7 +2276,7 @@
         function setFixPage(p) { fixCurrentPage = p; renderFixSlips(); }
 
         function createFixSlipCard(slip, sIdx) {
-            const { gross, totalUpad, net, dailyRate, days, salary, filteredUpad } = calcFixSlip(slip, fixDateFilter);
+            const { gross, basePay, totalUpad, net, dailyRate, days, salary, filteredUpad } = calcFixSlip(slip, fixDateFilter);
             const displayUpad = totalUpad;
             const displayNet = net;
             const isPaid = displayNet >= 0;
@@ -2365,7 +2366,7 @@
                                                 <span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:800;font-size:11px;">${days}</span>
                                             </td>
                                             <td style="text-align:right;padding:4px 5px;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:700;white-space:nowrap;vertical-align:middle;">${rupee(dailyRate)}</td>
-                                            <td style="text-align:right;padding:4px 5px;font-size:13px;font-family:'JetBrains Mono',monospace;font-weight:900;white-space:nowrap;color:#000;vertical-align:middle;">${rupee(gross)}</td>
+                                            <td style="text-align:right;padding:4px 5px;font-size:13px;font-family:'JetBrains Mono',monospace;font-weight:900;white-space:nowrap;color:#000;vertical-align:middle;">${rupee(basePay)}</td>
                                         </tr>
                                         ${fixDutiesHtml}
                                     </tbody>

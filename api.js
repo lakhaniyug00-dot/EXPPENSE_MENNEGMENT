@@ -1595,7 +1595,7 @@
                 }
             });
             const earned = hasQtyFormat
-                ? (Math.round(salary / 30) * days + dutiesPay)
+                ? (Math.round((salary / 30) * days) + dutiesPay)
                 : (days > 0 ? Math.round((salary / days) * (dutiesVal || days)) : 0);
             let upadTotal = 0;
             (slip.upad || []).forEach(u => {
