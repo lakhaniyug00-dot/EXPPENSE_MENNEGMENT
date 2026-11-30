@@ -2324,16 +2324,237 @@
             categories = ['Factory Karigar', ...categories.filter(c => c !== 'Factory Karigar')];
         }
         async function saveCategories() { await storageSet('khata:categories', JSON.stringify(categories)); }
-        async function loadMasters() { try { const v = await storageGet('khata:masters'); if (v) { const p = JSON.parse(v); if (Array.isArray(p) && p.length) masters = p; } } catch (e) { } }
-        async function saveMasters() { await storageSet('khata:masters', JSON.stringify(masters)); }
+        let mastersMap = {};
+        function getCurrentCatKey() {
+            const el = $('expCat');
+            const val = el ? (el.value || '').toLowerCase().trim() : '';
+            return val || 'factory karigar';
+        }
+        async function loadMasters() {
+            try {
+                const v = await storageGet('khata:masters_map');
+                if (v) { mastersMap = JSON.parse(v) || {}; }
+            } catch (e) { }
+            try {
+                const old = await storageGet('khata:masters');
+                if (old) {
+                    const arr = JSON.parse(old);
+                    if (Array.isArray(arr) && arr.length) {
+                        if (!mastersMap['factory karigar'] || !mastersMap['factory karigar'].length)
+                            mastersMap['factory karigar'] = arr;
+                    }
+                }
+            } catch (e) { }
+            if (!mastersMap['factory karigar']) mastersMap['factory karigar'] = [];
+            if (!mastersMap['factory expense']) mastersMap['factory expense'] = [];
+
+            // Scrub & separate Factory Karigar designations vs Factory Expense subcategories
+            const karigarTerms = ['opreter', 'operator', 'helpar', 'helper', 'mastar', 'master', 'rm', 'rokadi', 'pasarvo', 'mending'];
+            const expenseTerms = ['chutak', 'kharch', 'bill', 'light', 'electric', 'bhadu', 'rent', 'machin', 'diesel', 'petrol', 'transport'];
+
+            let mapChanged = false;
+            const fkOriginal = mastersMap['factory karigar'] || [];
+            const fkFiltered = fkOriginal.filter(item => {
+                const low = (item || '').trim().toLowerCase();
+                const isExpense = expenseTerms.some(term => low.includes(term));
+                if (isExpense) {
+                    if (!mastersMap['factory expense'].some(x => x.toLowerCase() === low)) {
+                        mastersMap['factory expense'].push(item);
+                    }
+                    mapChanged = true;
+                    return false;
+                }
+                return true;
+            });
+            mastersMap['factory karigar'] = fkFiltered;
+
+            const feOriginal = mastersMap['factory expense'] || [];
+            const feFiltered = feOriginal.filter(item => {
+                const low = (item || '').trim().toLowerCase();
+                const isKarigar = karigarTerms.some(term => low.includes(term));
+                if (isKarigar) {
+                    if (!mastersMap['factory karigar'].some(x => x.toLowerCase() === low)) {
+                        mastersMap['factory karigar'].push(item);
+                    }
+                    mapChanged = true;
+                    return false;
+                }
+                return true;
+            });
+            mastersMap['factory expense'] = feFiltered;
+
+            if (mapChanged) {
+                await storageSet('khata:masters_map', JSON.stringify(mastersMap));
+                await storageSet('khata:masters', JSON.stringify(mastersMap['factory karigar']));
+            }
+
+            masters = mastersMap[getCurrentCatKey()] || [];
+        }
+        async function saveMasters() {
+            const key = getCurrentCatKey();
+            mastersMap[key] = masters;
+            await storageSet('khata:masters_map', JSON.stringify(mastersMap));
+            if (key === 'factory karigar') {
+                await storageSet('khata:masters', JSON.stringify(masters));
+            }
+        }
         async function loadWorkers() { try { const v = await storageGet('khata:workers'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) workers = p; } } catch (e) { } }
         async function saveWorkers() { await storageSet('khata:workers', JSON.stringify(workers)); }
         async function addWorkerIfNew(name) { if (name && !workers.includes(name)) { workers.push(name); await saveWorkers(); } }
+
+        async function cleanupWorkerList() {
+            try {
+                let workersArr = [];
+                const wRaw = await storageGet('khata:workers');
+                if (wRaw) workersArr = JSON.parse(wRaw) || [];
+                if (!Array.isArray(workersArr) || !workersArr.length) return;
+
+                let mEntries = masterEntries;
+                if (!mEntries || !mEntries.length) {
+                    const mRaw = await storageGet('khata:master_entries');
+                    if (mRaw) mEntries = JSON.parse(mRaw) || [];
+                }
+
+                const nonKarigarNames = new Set();
+                (mEntries || []).forEach(m => {
+                    if (m && m.name && m.category) {
+                        const cLower = m.category.trim().toLowerCase();
+                        if (cLower !== 'factory karigar') {
+                            nonKarigarNames.add(m.name.trim().toLowerCase());
+                        }
+                    }
+                });
+
+                const expenseKeywords = ['chutak', 'kharch', 'bill', 'light', 'electric', 'bhadu', 'rent', 'machin', 'diesel', 'petrol', 'transport'];
+
+                const filtered = workersArr.filter(w => {
+                    if (!w) return false;
+                    const wLower = w.trim().toLowerCase();
+                    if (nonKarigarNames.has(wLower)) return false;
+                    if (expenseKeywords.some(kw => wLower.includes(kw))) return false;
+                    return true;
+                });
+
+                if (filtered.length !== workersArr.length) {
+                    workers = filtered;
+                    await storageSet('khata:workers', JSON.stringify(workers));
+                }
+            } catch (e) { }
+        }
+
+        async function cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, pagarAmount, note) {
+            const nameLower = (name || '').trim().toLowerCase();
+            if (!nameLower) return;
+            const isFactoryKarigar = (category || '').trim().toLowerCase() === 'factory karigar';
+
+            // 1. Update workers list
+            try {
+                let workersArr = [];
+                const wRaw = await storageGet('khata:workers');
+                if (wRaw) workersArr = JSON.parse(wRaw) || [];
+                if (isFactoryKarigar) {
+                    if (!workersArr.some(w => (w || '').trim().toLowerCase() === nameLower)) {
+                        workersArr.push(name.trim());
+                    }
+                } else {
+                    workersArr = workersArr.filter(w => (w || '').trim().toLowerCase() !== nameLower);
+                }
+                workers = workersArr;
+                await storageSet('khata:workers', JSON.stringify(workersArr));
+            } catch (e) { }
+
+            // 2. Cascade update ALL day records (khata:day:*) across all dates
+            try {
+                const allKeys = await storageList();
+                const dayKeys = allKeys.filter(k => k && k.startsWith('khata:day:'));
+                for (const k of dayKeys) {
+                    try {
+                        const raw = await storageGet(k);
+                        if (!raw) continue;
+                        const dObj = JSON.parse(raw);
+                        let changed = false;
+                        ['income', 'expense'].forEach(field => {
+                            (dObj[field] || []).forEach(row => {
+                                if (row && (row.name || '').trim().toLowerCase() === nameLower) {
+                                    if (category) row.category = category;
+                                    if (master) row.master = master;
+                                    if (fixedLabel) row.fixedLabel = fixedLabel;
+                                    if (pagarAmount) row.pagarAmount = pagarAmount;
+                                    if (note) row.note = note;
+                                    changed = true;
+                                }
+                            });
+                        });
+                        if (changed) {
+                            await storageSet(k, JSON.stringify(dObj));
+                        }
+                    } catch (err) {}
+                }
+            } catch (e) { }
+
+            // 3. Update Khata Book accounts list (khata:accounts)
+            try {
+                let accs = [];
+                const aRaw = await storageGet('khata:accounts');
+                if (aRaw) accs = JSON.parse(aRaw) || [];
+                let accFound = accs.find(a => a && a.name && a.name.trim().toLowerCase() === nameLower);
+                if (accFound) {
+                    accFound.category = category;
+                    if (master) accFound.master = master;
+                    await storageSet('khata:accounts', JSON.stringify(accs));
+                } else {
+                    accs.push({ id: uid(), name: name.trim(), category, master: master || '' });
+                    await storageSet('khata:accounts', JSON.stringify(accs));
+                }
+            } catch (e) { }
+
+            // 4. Update Khata Book account ledger entries (khata:acc:*)
+            try {
+                const allKeys = await storageList();
+                const accKeys = allKeys.filter(k => k && k.startsWith('khata:acc:'));
+                for (const ak of accKeys) {
+                    try {
+                        const raw = await storageGet(ak);
+                        if (!raw) continue;
+                        const entries = JSON.parse(raw);
+                        if (!Array.isArray(entries)) continue;
+                        let changed = false;
+                        entries.forEach(e => {
+                            if ((e.name && e.name.trim().toLowerCase() === nameLower) ||
+                                ak.toLowerCase().endsWith(nameLower) ||
+                                ak.toLowerCase().endsWith('auto:' + nameLower)) {
+                                if (category) e.category = category;
+                                if (master) e.master = master;
+                                changed = true;
+                            }
+                        });
+                        if (changed) {
+                            await storageSet(ak, JSON.stringify(entries));
+                        }
+                    } catch (err) {}
+                }
+            } catch (e) { }
+
+            // 5. Broadcast day-updated so all open tabs update immediately
+            try {
+                syncChannel.postMessage({
+                    type: 'day-updated',
+                    senderTab: window.TAB_ID,
+                    action: 'master-category-changed',
+                    name: name.trim(),
+                    category
+                });
+            } catch (e) { }
+        }
+
         async function loadMasterEntries() { try { const v = await storageGet('khata:master_entries'); if (v) { const p = JSON.parse(v); if (Array.isArray(p)) masterEntries = p; } } catch (e) { } }
         async function saveMasterEntries() { await storageSet('khata:master_entries', JSON.stringify(masterEntries)); }
 
         function rebuildCatSelect() { if ($('expCat')) $('expCat').innerHTML = '<option value="">-- Select Category --</option>' + categories.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join(''); }
-        function rebuildMasterSelect() { if ($('expMaster')) $('expMaster').innerHTML = '<option value="">-- Select Sub Category --</option>' + masters.map(m => `<option value="${escHtml(m)}">${escHtml(m)}</option>`).join(''); }
+        function rebuildMasterSelect() {
+            masters = mastersMap[getCurrentCatKey()] || [];
+            if ($('expMaster')) $('expMaster').innerHTML = '<option value="">-- Select Sub Category --</option>' + masters.map(m => `<option value="${escHtml(m)}">${escHtml(m)}</option>`).join('');
+        }
         function rebuildWorkerDatalist() {
             const datalistEl = $('workerDatalist');
             if (!datalistEl) return;
@@ -2614,6 +2835,9 @@
             $('expName').addEventListener('input', checkAndAutoPopulateMaster);
             $('expName').addEventListener('change', checkAndAutoPopulateMaster);
         }
+        if ($('expCat')) {
+            $('expCat').addEventListener('change', () => { rebuildMasterSelect(); });
+        }
 
         async function saveMasterHandler() {
             let category = ($('expCat') ? $('expCat').value : '').trim(),
@@ -2648,6 +2872,8 @@
             const typedMaster = ($('masterNewInput') ? $('masterNewInput').value : '').trim();
             if (!master && typedMaster) {
                 master = typedMaster;
+                const key = getCurrentCatKey();
+                masters = mastersMap[key] || [];
                 if (!masters.includes(master)) {
                     masters.push(master);
                     await saveMasters();
@@ -2685,7 +2911,9 @@
             const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', note, _type: 'income', _dateKey: toKey(new Date()) };
             masterEntries.push(entry);
             await saveMasterEntries();
-            await addWorkerIfNew(name);
+
+            // Run full cascade across workers, all day records, accounts, and broadcast
+            await cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, amount ? String(amount) : '', note);
 
             // Register in Khata Book accounts list so it appears immediately
             let targetAcc = accounts.find(a => a && a.name && a.name.toLowerCase() === name.toLowerCase());
@@ -2905,6 +3133,7 @@
             await loadMasters();
             await loadWorkers();
             await loadMasterEntries();
+            await cleanupWorkerList();
             await loadAccounts();
             await renderAccountsList();
 

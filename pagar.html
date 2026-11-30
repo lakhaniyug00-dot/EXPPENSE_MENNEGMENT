@@ -2596,6 +2596,13 @@
                 } catch (e) { }
             }
 
+            // Scrub any expense terms like 'chutak kharch' from Factory Karigar designations
+            const expenseKeywords = ['chutak', 'kharch', 'bill', 'light', 'electric', 'bhadu', 'rent'];
+            fkSubCats = (fkSubCats || []).filter(sub => {
+                const s = (sub || '').trim().toLowerCase();
+                return !expenseKeywords.some(kw => s.includes(kw));
+            });
+
             const catMap = {};
             const catLookup = {};
             (fkSubCats || []).forEach(sub => {
