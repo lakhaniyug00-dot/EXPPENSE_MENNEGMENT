@@ -479,8 +479,16 @@
                 b.style.fontSize = '13.5px';
                 b.style.fontWeight = '600';
                 b.style.cursor = 'pointer';
-                b.title = isVercelHost ? 'Click to download Excel spreadsheet (.xlsx)' : 'Click to open Excel / folder (C:\\Expense_Data)';
-                b.onclick = () => window.AppAPI && AppAPI.handleExcelClick();
+                b.title = (customText && customText.includes('MONGO_URI'))
+                    ? 'Click for Cloud Database setup instructions'
+                    : (isVercelHost ? 'Click to download Excel spreadsheet (.xlsx)' : 'Click to open Excel / folder (C:\\Expense_Data)');
+                b.onclick = () => {
+                    if (customText && customText.includes('MONGO_URI')) {
+                        openCloudDbSetupModal();
+                    } else if (window.AppAPI) {
+                        AppAPI.handleExcelClick();
+                    }
+                };
                 b.innerHTML = '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:' + dotColor + '; margin-right:7px; ' + (status === 'syncing' ? 'animation: livePulse 1s infinite;' : '') + '"></span><span>' + text + '</span>';
             });
         },
@@ -2120,6 +2128,41 @@
         if (filter.from && iso < filter.from) return false;
         if (filter.to && iso > filter.to) return false;
         return true;
+    }
+
+    function openCloudDbSetupModal() {
+        let overlay = document.getElementById('cloud-db-setup-overlay');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'cloud-db-setup-overlay';
+            overlay.style.cssText = 'position:fixed; inset:0; background:rgba(15, 23, 42, 0.65); backdrop-filter:blur(4px); z-index:100001; display:flex; align-items:center; justify-content:center; padding:16px;';
+            document.body.appendChild(overlay);
+        }
+        overlay.innerHTML = `
+            <div style="background:#FFFDF5; border:2px solid #d97706; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:480px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif; color:#1e293b;">
+                <button id="cdb-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:22px; cursor:pointer; color:#92400e;">✕</button>
+                <div style="font-size:20px; font-weight:800; color:#92400e; margin-bottom:6px;">☁️ Cloud Database Connect કરો</div>
+                <div style="font-size:13px; color:#57534e; margin-bottom:14px; line-height:1.5;">
+                    અત્યારે Vercel પર <strong>MongoDB Database</strong> જોડાયેલ નથી, એટલે દરેક ડિવાઇસમાં ફક્ત તેનો પોતાનો જ ડેટા દેખાય છે. બધા ડિવાઇસમાં સરખો ડેટા લાવવા નીચેના 4 પગલાં કરો:
+                </div>
+                <ol style="margin:0 0 16px 18px; padding:0; font-size:13px; line-height:1.65; color:#334155;">
+                    <li><strong>MongoDB Atlas</strong> (<code>mongodb.com/atlas</code>) પર Free Cluster બનાવો અને <strong>Network Access → Allow Access from Anywhere (<code>0.0.0.0/0</code>)</strong> ચાલુ કરો.</li>
+                    <li><strong>Connect → Drivers</strong> માંથી Connection String (<code>mongodb+srv://...</code>) કોપી કરો.</li>
+                    <li><strong>Vercel Dashboard → આ પ્રોજેક્ટ → Settings → Environment Variables</strong> માં Key = <code>MONGO_URI</code> અને Value = તમારી String મૂકી Save કરો.</li>
+                    <li>Vercel માં <strong>Deployments → Redeploy</strong> કરો. (ત્યારબાદ બધાં ફોન/PC પર તરત sync ચાલુ થઈ જશે.)</li>
+                </ol>
+                <div style="display:flex; gap:10px;">
+                    <button id="cdb-excel-btn" type="button" style="flex:1; background:#16a34a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">📊 Open Excel Hub</button>
+                    <button id="cdb-ok-btn" type="button" style="flex:1; background:#0f172a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">OK</button>
+                </div>
+            </div>
+        `;
+        overlay.style.display = 'flex';
+        const close = () => { overlay.style.display = 'none'; };
+        document.getElementById('cdb-close-btn')?.addEventListener('click', close);
+        document.getElementById('cdb-ok-btn')?.addEventListener('click', close);
+        document.getElementById('cdb-excel-btn')?.addEventListener('click', () => { close(); openExcelHubModal(); });
+        overlay.onclick = (e) => { if (e.target === overlay) close(); };
     }
 
     function openExcelHubModal() {

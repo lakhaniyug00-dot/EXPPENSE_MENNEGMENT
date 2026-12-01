@@ -10,7 +10,14 @@ const excelSync = require('./excelSync');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/expense_management';
+const MONGO_URI = (
+    process.env.MONGO_URI ||
+    process.env.MONGODB_URI ||
+    process.env.MONGO_URL ||
+    process.env.MONGODB_URL ||
+    process.env.DATABASE_URL ||
+    'mongodb://127.0.0.1:27017/expense_management'
+).trim();
 const AUTH_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'expense-management-cloud-secret-2026';
 
 // Middleware

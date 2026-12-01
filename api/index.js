@@ -80,6 +80,17 @@ userDataSchema.index({ username: 1, key: 1 }, { unique: true });
 const Account = mongoose.models.Account || mongoose.model('Account', accountSchema);
 const UserData = mongoose.models.UserData || mongoose.model('UserData', userDataSchema);
 
+function getMongoUri() {
+    return (
+        process.env.MONGO_URI ||
+        process.env.MONGODB_URI ||
+        process.env.MONGO_URL ||
+        process.env.MONGODB_URL ||
+        process.env.DATABASE_URL ||
+        ''
+    ).trim();
+}
+
 // ── Database Connection with Serverless Caching & Auto-Reconnect ──
 let cachedPromise = null;
 
@@ -92,7 +103,7 @@ async function connectDB() {
         return mongoose.connection;
     }
 
-    const MONGO_URI = process.env.MONGO_URI;
+    const MONGO_URI = getMongoUri();
     if (!MONGO_URI) {
         return null;
     }
@@ -133,7 +144,7 @@ function getMemoryDataForUser(u) {
 
 // Optional DB connection attempt middleware (never blocks with 503)
 async function ensureDbAttempt(req, res, next) {
-    if (!isDbOnline() && process.env.MONGO_URI) {
+    if (!isDbOnline() && getMongoUri()) {
         try { await connectDB(); } catch (e) { }
     }
     next();
@@ -166,7 +177,7 @@ const router = express.Router();
 
 // Health Check — Always returns 200 OK with accurate database state
 router.get('/health', async (req, res) => {
-    const isConfigured = Boolean(process.env.MONGO_URI);
+    const isConfigured = Boolean(getMongoUri());
     let dbStatus = isConfigured ? 'disconnected' : 'not_configured';
 
     if (mongoose.connection.readyState === 1) {
@@ -376,7 +387,7 @@ router.delete('/accounts/:username', ensureDbAttempt, requireUserAccess, async (
 // ── User Data Endpoints (Cloud Sync) ──
 
 function checkDbRequired(res) {
-    if (process.env.MONGO_URI && !isDbOnline()) {
+    if (getMongoUri() && !isDbOnline()) {
         res.status(503).json({ success: false, dbOffline: true, error: 'Database unavailable, please retry' });
         return false;
     }
