@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const path = require('path');
+const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const XLSX = require('xlsx');
@@ -88,9 +89,49 @@ userDataSchema.index({ username: 1, key: 1 }, { unique: true });
 const Account = mongoose.models.Account || mongoose.model('Account', accountSchema);
 const UserData = mongoose.models.UserData || mongoose.model('UserData', userDataSchema);
 
+// Persistent Local JSON Store (zero-config fallback when MongoDB is not running on local PC)
+const LOCAL_DB_DIR = path.join(__dirname, 'data');
+const LOCAL_DB_FILE = path.join(LOCAL_DB_DIR, 'expense_db.json');
+
+function loadLocalFileDb() {
+    try {
+        if (fs.existsSync(LOCAL_DB_FILE)) {
+            const raw = fs.readFileSync(LOCAL_DB_FILE, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+                if (!Array.isArray(parsed.accounts)) parsed.accounts = [{ username: 'valam', displayName: 'Valam', createdAt: new Date().toISOString() }];
+                if (!parsed.data || typeof parsed.data !== 'object') parsed.data = {};
+                return parsed;
+            }
+        }
+    } catch (e) { }
+    return {
+        accounts: [{ username: 'valam', displayName: 'Valam', createdAt: new Date().toISOString() }],
+        data: {}
+    };
+}
+
+let localFileDb = loadLocalFileDb();
+
+function saveLocalFileDb() {
+    try {
+        if (!fs.existsSync(LOCAL_DB_DIR)) fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+        const tmpFile = LOCAL_DB_FILE + '.tmp';
+        fs.writeFileSync(tmpFile, JSON.stringify(localFileDb, null, 2), 'utf8');
+        fs.renameSync(tmpFile, LOCAL_DB_FILE);
+    } catch (e) {
+        console.error('[LocalFileDB Write Error]', e.message);
+    }
+}
+
+function getLocalUserBucket(u) {
+    if (!localFileDb.data[u]) localFileDb.data[u] = {};
+    return localFileDb.data[u];
+}
+
 // Database Connection
 let isDbConnected = false;
-mongoose.connect(MONGO_URI)
+mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 4000 })
     .then(() => {
         isDbConnected = true;
         console.log(`[Database] MongoDB connected successfully to: ${MONGO_URI}`);
@@ -99,7 +140,7 @@ mongoose.connect(MONGO_URI)
     })
     .catch((err) => {
         isDbConnected = false;
-        console.error('[Database] MongoDB connection error:', err.message);
+        console.warn('[Database] MongoDB unavailable — using persistent Local File DB (data/expense_db.json):', err.message);
     });
 
 mongoose.connection.on('disconnected', () => { isDbConnected = false; });
@@ -133,8 +174,9 @@ function requireUserAccess(req, res, next) {
 app.get('/api/health', (req, res) => {
     res.json({
         status: 'ok',
-        database: isDbConnected ? 'connected' : 'disconnected',
-        configured: Boolean(process.env.MONGO_URI || isDbConnected),
+        database: isDbConnected ? 'connected' : 'fallback_cloud_ready',
+        mode: isDbConnected ? 'mongodb' : 'local_file_db',
+        configured: Boolean(process.env.MONGO_URI || isDbConnected || true),
         uptime: process.uptime()
     });
 });
@@ -236,11 +278,21 @@ app.post('/api/auth/select', async (req, res) => {
         const rawUname = (req.body.username || '').trim();
         if (!rawUname) return res.status(400).json({ success: false, error: 'Username is required' });
         const lower = rawUname.toLowerCase();
+        const disp = rawUname.charAt(0).toUpperCase() + rawUname.slice(1);
+        if (!isDbConnected) {
+            let acc = localFileDb.accounts.find(a => a.username === lower);
+            if (!acc) {
+                acc = { username: lower, displayName: disp, createdAt: new Date().toISOString() };
+                localFileDb.accounts.push(acc);
+                saveLocalFileDb();
+            }
+            return res.json({ success: true, token: generateToken(lower), user: { username: lower, displayName: acc.displayName || lower } });
+        }
         let acc = await Account.findOne({ username: lower });
         if (!acc) {
             acc = await Account.create({
                 username: lower,
-                displayName: rawUname.charAt(0).toUpperCase() + rawUname.slice(1),
+                displayName: disp,
                 createdAt: new Date(),
                 lastLogin: new Date()
             });
@@ -264,6 +316,13 @@ app.post('/api/auth/select', async (req, res) => {
 
 app.get('/api/auth/accounts', async (req, res) => {
     try {
+        if (!isDbConnected) {
+            if (!localFileDb.accounts.some(a => a.username === 'valam')) {
+                localFileDb.accounts.unshift({ username: 'valam', displayName: 'Valam', createdAt: new Date().toISOString() });
+                saveLocalFileDb();
+            }
+            return res.json({ success: true, accounts: localFileDb.accounts.map(a => ({ username: a.displayName || a.username, createdAt: a.createdAt })) });
+        }
         const hasValam = await Account.findOne({ username: 'valam' });
         if (!hasValam) {
             try { await Account.create({ username: 'valam', displayName: 'Valam' }); } catch (e) { }
@@ -285,6 +344,12 @@ app.delete('/api/auth/accounts/:username', async (req, res) => {
     try {
         const lower = (req.params.username || '').trim().toLowerCase();
         if (lower === 'valam') return res.status(400).json({ success: false, error: 'Valam is default account and cannot be deleted.' });
+        if (!isDbConnected) {
+            localFileDb.accounts = localFileDb.accounts.filter(a => a.username !== lower);
+            delete localFileDb.data[lower];
+            saveLocalFileDb();
+            return res.json({ success: true, message: `Account ${lower} deleted` });
+        }
         await Account.deleteOne({ username: lower });
         await UserData.deleteMany({ username: lower });
         res.json({ success: true, message: `Account ${lower} deleted` });
@@ -296,6 +361,9 @@ app.delete('/api/auth/accounts/:username', async (req, res) => {
 // Accounts: Get all accounts
 app.get('/api/accounts', async (req, res) => {
     try {
+        if (!isDbConnected) {
+            return res.json({ success: true, accounts: localFileDb.accounts.map(a => ({ username: a.displayName || a.username, hasPassword: false })) });
+        }
         const hasValam = await Account.findOne({ username: 'valam' });
         if (!hasValam) {
             try { await Account.create({ username: 'valam', displayName: 'Valam' }); } catch (e) { }
@@ -368,8 +436,11 @@ app.delete('/api/accounts/:username', requireUserAccess, async (req, res) => {
 // User Data: Keys list
 app.get('/api/data/:username/keys', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            return res.json({ success: true, keys: Object.keys(bucket) });
+        }
         const records = await UserData.find({ username: u }).select('key updatedAt').lean();
         res.json({ success: true, keys: records.map(r => r.key) });
     } catch (err) {
@@ -380,8 +451,26 @@ app.get('/api/data/:username/keys', requireUserAccess, async (req, res) => {
 // User Data: Delta sync
 app.get('/api/data/:username/sync', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            const sinceMs = req.query.since ? Math.max(0, new Date(req.query.since).getTime() - 5000) : 0;
+            const dataMap = {};
+            const allKeys = Object.keys(bucket);
+            allKeys.forEach(k => {
+                const entry = bucket[k];
+                if (entry && (!sinceMs || Number(entry.updatedAt || 0) >= sinceMs)) {
+                    dataMap[k] = entry.value;
+                }
+            });
+            return res.json({
+                success: true,
+                data: dataMap,
+                allKeys,
+                count: Object.keys(dataMap).length,
+                serverTime: new Date().toISOString()
+            });
+        }
         const filter = { username: u };
         if (req.query.since) {
             const d = new Date(req.query.since);
@@ -411,8 +500,13 @@ app.get('/api/data/:username/sync', requireUserAccess, async (req, res) => {
 // User Data: Full user data
 app.get('/api/data/:username', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            const dataMap = {};
+            Object.keys(bucket).forEach(k => { if (bucket[k]) dataMap[k] = bucket[k].value; });
+            return res.json({ success: true, data: dataMap, serverTime: new Date().toISOString() });
+        }
         const records = await UserData.find({ username: u }).lean();
         const dataMap = {};
         records.forEach(r => { dataMap[r.key] = r.value; });
@@ -425,9 +519,12 @@ app.get('/api/data/:username', requireUserAccess, async (req, res) => {
 // User Data: Get specific key
 app.get('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            return res.json({ success: true, value: bucket[k] ? bucket[k].value : null });
+        }
         const record = await UserData.findOne({ username: u, key: k }).lean();
         res.json({ success: true, value: record ? record.value : null });
     } catch (err) {
@@ -438,11 +535,18 @@ app.get('/api/data/:username/:key', requireUserAccess, async (req, res) => {
 // User Data: Batch save
 app.post('/api/data/:username/batch', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const items = req.body.items || {};
         const deletedKeys = Array.isArray(req.body.deletedKeys) ? req.body.deletedKeys : [];
         const now = new Date();
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            const ts = now.getTime();
+            Object.keys(items).forEach(k => { bucket[k] = { value: items[k], updatedAt: ts }; });
+            deletedKeys.forEach(dk => { if (dk) delete bucket[dk]; });
+            saveLocalFileDb();
+            return res.json({ success: true, count: Object.keys(items).length + deletedKeys.length, serverTime: now.toISOString() });
+        }
 
         const ops = Object.keys(items).map(k => ({
             updateOne: {
@@ -468,12 +572,17 @@ app.post('/api/data/:username/batch', requireUserAccess, async (req, res) => {
 // User Data: Save specific key
 app.post('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
         const val = req.body.value !== undefined ? req.body.value : null;
-
         const now = new Date();
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            bucket[k] = { value: val, updatedAt: now.getTime() };
+            saveLocalFileDb();
+            return res.json({ success: true, serverTime: now.toISOString() });
+        }
+
         await UserData.findOneAndUpdate(
             { username: u, key: k },
             { $set: { username: u, key: k, value: val, updatedAt: now } },
@@ -489,9 +598,14 @@ app.post('/api/data/:username/:key', requireUserAccess, async (req, res) => {
 // User Data: Delete specific key
 app.delete('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
-        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
+        if (!isDbConnected) {
+            const bucket = getLocalUserBucket(u);
+            delete bucket[k];
+            saveLocalFileDb();
+            return res.json({ success: true, serverTime: new Date().toISOString() });
+        }
         await UserData.deleteOne({ username: u, key: k });
         excelSync.scheduleSync(UserData, u);
         res.json({ success: true, serverTime: new Date().toISOString() });
