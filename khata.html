@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.6"></script>
+    <script src="api.js?v=3.7"></script>
     <style>
         :root {
             --bg: #F5F3EE;
@@ -1509,11 +1509,11 @@
             try {
                 if (window.storage) await window.storage.set(uk, v, false);
                 userLocalSet(k, v);
-                if (window.AppAPI) AppAPI.set(k, v);
+                if (window.AppAPI) await AppAPI.set(k, v);
                 return true;
             } catch (e) {
                 userLocalSet(k, v);
-                if (window.AppAPI) AppAPI.set(k, v);
+                if (window.AppAPI) await AppAPI.set(k, v);
                 return false;
             }
         };
@@ -1733,11 +1733,11 @@
 
         window.addEventListener('scroll', () => { _lastUserScrollTime = Date.now(); }, { passive: true });
 
-        async function renderAccountsList() {
-            // Debounce: skip if already running or called again too soon
+        async function renderAccountsList(force = false) {
+            // Debounce: skip if already running or called again too soon (unless forced by remote sync)
             const now = Date.now();
             if (_renderAccountsRunning) return;
-            if (now - _lastRenderAccountsTime < RENDER_DEBOUNCE_MS) return;
+            if (!force && now - _lastRenderAccountsTime < RENDER_DEBOUNCE_MS) return;
             _renderAccountsRunning = true;
             try {
                 const grid = $('accountsGrid');
@@ -1949,7 +1949,20 @@
                     entries = entries.filter(e => e.id !== id);
                     await saveManualEntries(currentAccount.id, entries);
                 }
+                const autoKey = 'khata:acc:auto:' + currentAccount.name.toLowerCase();
+                if (autoKey !== 'khata:acc:' + currentAccount.id) {
+                    try {
+                        const rawAuto = await storageGet(autoKey);
+                        if (rawAuto) {
+                            const autoArr = JSON.parse(rawAuto) || [];
+                            if (autoArr.some(e => e.id === id)) {
+                                await storageSet(autoKey, JSON.stringify(autoArr.filter(e => e.id !== id)));
+                            }
+                        }
+                    } catch (e) { }
+                }
                 await renderLedger();
+                try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
             };
 
             buildPanelRows('aavakRows', aavakEntries, 'inc', doDelete);
@@ -2657,7 +2670,16 @@
 
         async function getActiveYear() {
             let y = await storageGet('khata:active_year') || localStorage.getItem('khata:active_year');
-            if (!y || !/^\d{4}$/.test(y)) {
+            if (!y) {
+                try {
+                    const infoRaw = await storageGet('khata:active_year_info') || localStorage.getItem('khata:active_year_info');
+                    if (infoRaw) {
+                        const info = JSON.parse(infoRaw);
+                        if (info && info.id) y = String(info.id);
+                    }
+                } catch (e) { }
+            }
+            if (!y) {
                 y = String(new Date().getFullYear());
                 await storageSet('khata:active_year', y);
                 localStorage.setItem('khata:active_year', y);
@@ -3137,10 +3159,7 @@
             await loadAccounts();
             await renderAccountsList();
 
-            // Record the time the page finished its initial render
-            // onSync callbacks within 5 seconds of load are skipped to prevent blinking
-            const PAGE_LOAD_TIME = Date.now();
-            const LOAD_GRACE_MS = 5000;
+            let _pendingKhataSync = false;
 
             function isUserActivelyInteracting() {
                 const active = document.activeElement;
@@ -3153,23 +3172,41 @@
                 return false;
             }
 
+            async function applyKhataBackgroundSync() {
+                if (isUserActivelyInteracting() || (Date.now() - _lastUserScrollTime < 1500)) {
+                    _pendingKhataSync = true;
+                    return;
+                }
+                _pendingKhataSync = false;
+                await getActiveYear();
+                updateHeaderYearBadge();
+                await loadCategories();
+                await loadMasters();
+                await loadMasterEntries();
+                await loadWorkers();
+                await cleanupWorkerList();
+                await loadAccounts();
+                rebuildCatSelect();
+                rebuildMasterSelect();
+                rebuildWorkerDatalist();
+                if (currentAccount && $('detailView') && $('detailView').classList.contains('active')) {
+                    await renderLedger();
+                } else if (!currentAccount) {
+                    await renderAccountsList(true);
+                }
+            }
+
+            document.addEventListener('focusout', () => {
+                setTimeout(() => {
+                    if (_pendingKhataSync && !isUserActivelyInteracting()) {
+                        applyKhataBackgroundSync();
+                    }
+                }, 300);
+            });
+
             if (window.AppAPI && typeof window.AppAPI.onSync === 'function') {
                 window.AppAPI.onSync(async () => {
-                    // Skip sync callbacks that fire within 5s of page load (prevents blink from initial syncUserDataFromBackend)
-                    if (Date.now() - PAGE_LOAD_TIME < LOAD_GRACE_MS) return;
-                    if (isUserActivelyInteracting()) return;
-                    // Don't re-render accounts list while user is actively scrolling
-                    if (Date.now() - _lastUserScrollTime < 1500) return;
-                    await loadMasterEntries();
-                    await loadWorkers();
-                    await loadAccounts();
-                    // If user is viewing a specific account ledger, only refresh the ledger rows
-                    // Never call renderAccountsList() while detail view is active — it would clear the screen
-                    if (currentAccount && $('detailView') && $('detailView').classList.contains('active')) {
-                        await renderLedger();
-                    } else if (!currentAccount) {
-                        await renderAccountsList();
-                    }
+                    await applyKhataBackgroundSync();
                 });
             }
         })();
@@ -3196,14 +3233,20 @@
                 if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) return;
                 if (Date.now() - _lastUserScrollTime < 1500) return;
 
+                await loadCategories();
+                await loadMasters();
                 await loadMasterEntries();
                 await loadWorkers();
+                await cleanupWorkerList();
                 await loadAccounts();
+                rebuildCatSelect();
+                rebuildMasterSelect();
+                rebuildWorkerDatalist();
                 // If detail view is active, only update the ledger — never wipe the accounts grid
                 if (currentAccount && $('detailView') && $('detailView').classList.contains('active')) {
                     await renderLedger();
                 } else if (!currentAccount) {
-                    await renderAccountsList();
+                    await renderAccountsList(true);
                 }
             }
         });

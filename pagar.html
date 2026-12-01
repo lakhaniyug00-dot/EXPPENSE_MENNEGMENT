@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.6"></script>
+    <script src="api.js?v=3.7"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -1339,9 +1339,9 @@
             try {
                 if (window.storage) await window.storage.set(uk, v, false);
                 userLocalSet(k, v);
-                if (window.AppAPI) AppAPI.set(k, v);
+                if (window.AppAPI) await AppAPI.set(k, v);
                 return true;
-            } catch (e) { userLocalSet(k, v); if (window.AppAPI) AppAPI.set(k, v); return false; }
+            } catch (e) { userLocalSet(k, v); if (window.AppAPI) await AppAPI.set(k, v); return false; }
         };
 
         const getAllKeys = async () => {
@@ -1599,12 +1599,15 @@
                     opSlipsData.forEach(s => s.company = globalCompanyName);
                     fixSlipsData.forEach(s => s.company = globalCompanyName);
                 }
+                phData = null;
                 await loadLocalStorageState();
                 await syncAllKhataData();
+                if (currentTab === 'rates') renderRatesTable();
                 renderOpSlips();
                 renderFixSlips();
                 if (currentTab === 'op_total') renderOpTotalTable();
                 else if (currentTab === 'fix_total') renderFixTotalTable();
+                else if (currentTab === 'pasarvano') phRender();
             }
         });
 
@@ -1759,7 +1762,7 @@
                 if (seenKeys.has(key)) return;
                 seenKeys.add(key);
                 let dt = date || '';
-                upadEntries.push({ ref: (ref && ref.trim()) ? ref.trim() : 'Kharchi', note: (ref && ref.trim()) ? ref.trim() : 'Kharchi', date: dt, amount: numAmt });
+                upadEntries.push({ ref: (ref && ref.trim()) ? ref.trim() : 'Kharchi', note: (ref && ref.trim()) ? ref.trim() : 'Kharchi', date: dt, amount: numAmt, fromKhata: true });
             };
             try {
                 const keys = await getAllKeys();
@@ -1786,7 +1789,7 @@
         function mergeUpadLists(existingList, khataList) {
             const result = [...(khataList || [])];
             (existingList || []).forEach(e => {
-                if (!e || !e.amount) return;
+                if (!e || !e.amount || e.fromKhata) return;
                 const exists = result.some(k => 
                     (k.date === e.date && Math.abs(k.amount) === Math.abs(e.amount)) ||
                     ((k.note || k.ref) && (e.note || e.ref) && (k.note || k.ref) === (e.note || e.ref))
@@ -3115,19 +3118,36 @@
             await syncAllKhataData();
             await switchTab('rates');
 
+            let _pendingPagarSync = false;
+
+            async function applyPagarSync() {
+                const active = document.activeElement;
+                const tag = (active && active.tagName) ? active.tagName.toLowerCase() : '';
+                if (tag === 'input' || tag === 'textarea' || tag === 'select' || (active && active.isContentEditable)) {
+                    _pendingPagarSync = true;
+                    return; // Defer refresh so active typing is not destroyed
+                }
+                _pendingPagarSync = false;
+                phData = null;
+                await loadLocalStorageState();
+                await syncAllKhataData();
+                if (currentTab === 'rates') renderRatesTable();
+                else if (currentTab === 'op_slips') renderOpSlips();
+                else if (currentTab === 'fix_slips') renderFixSlips();
+                else if (currentTab === 'op_total') renderOpTotalTable();
+                else if (currentTab === 'fix_total') renderFixTotalTable();
+                else if (currentTab === 'pasarvano') phRender();
+            }
+
+            document.addEventListener('focusout', () => {
+                setTimeout(() => {
+                    if (_pendingPagarSync) applyPagarSync();
+                }, 300);
+            });
+
             if (window.AppAPI && typeof window.AppAPI.onSync === 'function') {
                 window.AppAPI.onSync(async () => {
-                    const active = document.activeElement;
-                    const tag = (active && active.tagName) ? active.tagName.toLowerCase() : '';
-                    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (active && active.isContentEditable)) {
-                        return; // Defer refresh so active typing is not destroyed
-                    }
-                    await loadLocalStorageState();
-                    await syncAllKhataData();
-                    if (currentTab === 'op_slips') renderOpSlips();
-                    else if (currentTab === 'fix_slips') renderFixSlips();
-                    else if (currentTab === 'op_total') renderOpTotalTable();
-                    else if (currentTab === 'fix_total') renderFixTotalTable();
+                    await applyPagarSync();
                 });
             }
         })();

@@ -17,12 +17,13 @@
             try { localStorage.removeItem('app_server_url'); } catch (e) { }
             return '';
         }
+        // When served directly by the backend over HTTP, same-origin '' is always authoritative
+        if (loc.protocol === 'http:' && (loc.port === '5000' || (!loc.port && loc.hostname && !loc.hostname.includes('localhost') && !loc.hostname.includes('127.0.0.1')))) {
+            return '';
+        }
         const saved = (localStorage.getItem('app_server_url') || '').trim().replace(/\/+$/, '');
         if (saved && !saved.startsWith('https:') && loc.protocol === 'http:') return saved;
 
-        if (loc.port === '5000' || (!loc.port && loc.hostname && loc.protocol.startsWith('http') && !loc.hostname.includes('localhost') && !loc.hostname.includes('127.0.0.1'))) {
-            return '';
-        }
         if (loc.protocol === 'file:') {
             return 'http://localhost:5000';
         }
@@ -55,61 +56,289 @@
     let isDbConnected = false;
     let isConfigured = false;
     let isSyncing = false;
+    let initialSyncDone = false;
     let lastSyncTime = null;
     let syncInterval = null;
+    let reconnectTimer = null;
+    let dirtyFlushTimer = null;
     let manageMode = false;
+    let writeSeqCounter = 0;
 
+    const LOCAL_ONLY_KEYS = new Set(['khata:masters_map_v2', 'khata:year_filter_enabled']);
     const syncListeners = [];
-    const pendingSaveQueue = {}; // key -> { val, inFlight: boolean }
+    const pendingSaveQueue = {}; // key -> { val, seq, inFlight: boolean }
     let initPromiseResolve = null;
     const initPromise = new Promise(resolve => {
         initPromiseResolve = resolve;
     });
 
-    async function processSaveQueue(u, key) {
-        if (!isBackendActive || !isDbConnected || !u) return;
-        const item = pendingSaveQueue[key];
-        if (!item || item.inFlight) return;
-        item.inFlight = true;
-        const valToSend = item.val;
+    function isSyncableDataKey(k) {
+        if (!k || LOCAL_ONLY_KEYS.has(k)) return false;
+        if (k.startsWith('u:') || k.startsWith('auth_') || k.startsWith('app_') || k === 'expense_device_id') return false;
+        return k.startsWith('khata:') || k.startsWith('khata_') || k.startsWith('accounting_') || k.startsWith('active_') || k.startsWith('global_company_name');
+    }
+
+    function getDirtyOps(u) {
+        if (!u) return {};
         try {
-            const res = await fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
+            const raw = localStorage.getItem('app_dirty_ops:' + u);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') return parsed;
+            }
+        } catch (e) { }
+        return {};
+    }
+
+    function saveDirtyOps(u, ops) {
+        if (!u) return;
+        try {
+            if (!ops || Object.keys(ops).length === 0) {
+                localStorage.removeItem('app_dirty_ops:' + u);
+            } else {
+                localStorage.setItem('app_dirty_ops:' + u, JSON.stringify(ops));
+            }
+        } catch (e) { }
+    }
+
+    function markDirtyOp(u, key, op, val) {
+        if (!u || !key || !isSyncableDataKey(key)) return 0;
+        const seq = ++writeSeqCounter;
+        const ops = getDirtyOps(u);
+        ops[key] = { op, val, ts: Date.now(), seq };
+        saveDirtyOps(u, ops);
+        return seq;
+    }
+
+    function clearDirtyOpIfSeq(u, key, seq) {
+        if (!u || !key) return;
+        const ops = getDirtyOps(u);
+        if (ops[key] && (!seq || ops[key].seq <= seq)) {
+            delete ops[key];
+            saveDirtyOps(u, ops);
+        }
+    }
+
+    function getKnownCloudKeys(u) {
+        if (!u) return new Set();
+        try {
+            const raw = localStorage.getItem('app_cloud_keys:' + u);
+            if (raw) {
+                const arr = JSON.parse(raw);
+                if (Array.isArray(arr)) return new Set(arr);
+            }
+        } catch (e) { }
+        return new Set();
+    }
+
+    function saveKnownCloudKeys(u, keySet) {
+        if (!u) return;
+        try {
+            localStorage.setItem('app_cloud_keys:' + u, JSON.stringify(Array.from(keySet || [])));
+        } catch (e) { }
+    }
+
+    function addKnownCloudKey(u, key) {
+        if (!u || !key) return;
+        const s = getKnownCloudKeys(u);
+        if (!s.has(key)) {
+            s.add(key);
+            saveKnownCloudKeys(u, s);
+        }
+    }
+
+    function removeKnownCloudKey(u, key) {
+        if (!u || !key) return;
+        const s = getKnownCloudKeys(u);
+        if (s.delete(key)) {
+            saveKnownCloudKeys(u, s);
+        }
+    }
+
+    function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+        if (typeof AbortController === 'undefined') {
+            return fetch(url, options);
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+    }
+
+    function getValidTokenForUser(u) {
+        const token = localStorage.getItem(TOKEN_KEY) || '';
+        if (!token) return '';
+        try {
+            const decoded = atob(token);
+            const tokenUser = (decoded.split(':')[0] || '').trim().toLowerCase();
+            if (tokenUser && u && tokenUser !== u) {
+                localStorage.removeItem(TOKEN_KEY);
+                return '';
+            }
+        } catch (e) {
+            localStorage.removeItem(TOKEN_KEY);
+            return '';
+        }
+        return token;
+    }
+
+    async function refreshAuthToken(u) {
+        if (!isBackendActive || !u) return false;
+        localStorage.removeItem(TOKEN_KEY);
+        try {
+            const res = await fetchWithTimeout(API_BASE + '/api/auth/select', {
                 method: 'POST',
-                headers: getHeaders(),
-                body: JSON.stringify({ value: valToSend })
-            });
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: u }),
+                cache: 'no-store'
+            }, 6000);
             if (res.ok) {
                 const data = await res.json().catch(() => ({}));
-                if (data && data.serverTime) lastSyncTime = data.serverTime;
+                if (data && data.success && data.token) {
+                    localStorage.setItem(TOKEN_KEY, data.token);
+                    return true;
+                }
+            }
+        } catch (e) { }
+        return false;
+    }
+
+    function scheduleDirtyFlush(delayMs = 2000) {
+        if (dirtyFlushTimer) return;
+        dirtyFlushTimer = setTimeout(async () => {
+            dirtyFlushTimer = null;
+            const u = getActiveUser();
+            if (isBackendActive && isDbConnected && u) {
+                await flushDirtyOps(u);
+            }
+        }, delayMs);
+    }
+
+    async function flushDirtyOps(u) {
+        if (!isBackendActive || !isDbConnected || !u) return false;
+        const ops = getDirtyOps(u);
+        const keys = Object.keys(ops);
+        if (!keys.length) return true;
+
+        const items = {};
+        const deletedKeys = [];
+        const sentSeqs = {};
+        keys.forEach(k => {
+            const entry = ops[k];
+            if (!entry) return;
+            sentSeqs[k] = entry.seq;
+            if (entry.op === 'del') deletedKeys.push(k);
+            else items[k] = entry.val;
+        });
+
+        try {
+            const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                method: 'POST',
+                headers: getHeaders(),
+                body: JSON.stringify({ items, deletedKeys }),
+                cache: 'no-store'
+            }, 12000);
+
+            if (res.status === 401 || res.status === 403) {
+                const refreshed = await refreshAuthToken(u);
+                if (refreshed) return flushDirtyOps(u);
+                return false;
+            }
+
+            if (res.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (data && data.success !== false) {
+                    const known = getKnownCloudKeys(u);
+                    Object.keys(sentSeqs).forEach(k => {
+                        clearDirtyOpIfSeq(u, k, sentSeqs[k]);
+                        if (ops[k] && ops[k].op === 'del') known.delete(k);
+                        else known.add(k);
+                    });
+                    saveKnownCloudKeys(u, known);
+                    return true;
+                }
+            }
+        } catch (e) { }
+        scheduleDirtyFlush(3000);
+        return false;
+    }
+
+    async function processSaveQueue(u, key) {
+        if (!isBackendActive || !isDbConnected || !u) {
+            scheduleDirtyFlush(2500);
+            return false;
+        }
+        const item = pendingSaveQueue[key];
+        if (!item || item.inFlight) return true;
+        item.inFlight = true;
+        const valToSend = item.val;
+        const seqToSend = item.seq;
+        let savedOk = false;
+        try {
+            let res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
+                method: 'POST',
+                headers: getHeaders(),
+                body: JSON.stringify({ value: valToSend }),
+                cache: 'no-store'
+            }, 10000);
+
+            if (res.status === 401 || res.status === 403) {
+                const refreshed = await refreshAuthToken(u);
+                if (refreshed) {
+                    res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
+                        method: 'POST',
+                        headers: getHeaders(),
+                        body: JSON.stringify({ value: valToSend }),
+                        cache: 'no-store'
+                    }, 10000);
+                }
+            }
+
+            if (res.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (data && data.success !== false) {
+                    savedOk = true;
+                    clearDirtyOpIfSeq(u, key, seqToSend);
+                    addKnownCloudKey(u, key);
+                }
             }
         } catch (e) {
         } finally {
             if (pendingSaveQueue[key]) {
                 pendingSaveQueue[key].inFlight = false;
-                if (pendingSaveQueue[key].val !== valToSend) {
+                if (pendingSaveQueue[key].seq !== seqToSend) {
                     processSaveQueue(u, key);
                 } else {
                     delete pendingSaveQueue[key];
                 }
             }
+            if (!savedOk) {
+                scheduleDirtyFlush(2500);
+            }
         }
+        return savedOk;
     }
 
     function flushPendingQueue() {
         const u = getActiveUser();
         if (!isBackendActive || !isDbConnected || !u) return;
-        const keys = Object.keys(pendingSaveQueue);
-        if (!keys.length) return;
+        const ops = getDirtyOps(u);
         const items = {};
-        keys.forEach(k => {
-            if (pendingSaveQueue[k]) items[k] = pendingSaveQueue[k].val;
+        const deletedKeys = [];
+        Object.keys(ops).forEach(k => {
+            if (ops[k].op === 'del') deletedKeys.push(k);
+            else items[k] = ops[k].val;
         });
-        if (!Object.keys(items).length) return;
+        Object.keys(pendingSaveQueue).forEach(k => {
+            if (pendingSaveQueue[k] && !(k in items)) items[k] = pendingSaveQueue[k].val;
+        });
+        if (!Object.keys(items).length && !deletedKeys.length) return;
         try {
+            const payload = JSON.stringify({ items, deletedKeys });
+            if (payload.length > 60000) return; // keepalive limit safety; dirtyOps persists in localStorage for next open
             fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
                 method: 'POST',
                 headers: getHeaders(),
-                body: JSON.stringify({ items }),
+                body: payload,
                 keepalive: true
             }).catch(() => { });
         } catch (e) { }
@@ -147,9 +376,9 @@
 
     function getHeaders(extraHeaders) {
         const headers = { 'Content-Type': 'application/json' };
-        const token = getAuthToken();
-        if (token) headers['Authorization'] = 'Bearer ' + token;
         const u = getActiveUser();
+        const token = getValidTokenForUser(u);
+        if (token) headers['Authorization'] = 'Bearer ' + token;
         if (u) headers['X-Auth-User'] = u;
         return Object.assign(headers, extraHeaders || {});
     }
@@ -368,6 +597,7 @@
             // Local fallback if offline
             const clean = username.toLowerCase();
             const disp = capitalize(username);
+            localStorage.removeItem(TOKEN_KEY);
             localStorage.setItem(USER_KEY, clean);
             localStorage.setItem(USER_NAME_KEY, disp);
 
@@ -451,16 +681,19 @@
             const cached = localStorage.getItem(prefix + key);
             if (cached !== null && cached !== undefined) return cached;
 
-            if (!isBackendActive || !u) return null;
+            if (!isBackendActive || !isDbConnected || !u) return null;
             try {
-                const res = await fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
-                    headers: getHeaders()
-                });
+                const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key) + '?_t=' + Date.now(), {
+                    headers: getHeaders(),
+                    cache: 'no-store'
+                }, 8000);
                 if (res.ok) {
                     const data = await res.json();
                     if (data.success && data.value !== null && data.value !== undefined) {
                         const strVal = typeof data.value === 'object' ? JSON.stringify(data.value) : String(data.value);
                         localStorage.setItem(prefix + key, strVal);
+                        if (u === 'valam') localStorage.setItem(key, strVal);
+                        addKnownCloudKey(u, key);
                         return strVal;
                     }
                 }
@@ -470,7 +703,7 @@
 
         set: async function (key, value) {
             const u = getActiveUser();
-            if (!u) return;
+            if (!u) return false;
 
             const prefix = `u:${u}:`;
             recentLocalWrites.set(key, Date.now());
@@ -486,17 +719,23 @@
                 bc.postMessage({ type: 'day-updated', key: key, senderTab: TAB_ID });
             } catch (e) { }
 
-            if (!isBackendActive || !isDbConnected) return;
-
             let parsedVal = value;
             if (typeof value === 'string') {
                 try { parsedVal = JSON.parse(value); } catch (e) { parsedVal = value; }
             }
 
+            const seq = markDirtyOp(u, key, 'set', parsedVal);
+
+            if (!isBackendActive || !isDbConnected) {
+                this._scheduleReconnect && this._scheduleReconnect();
+                return false;
+            }
+
             if (!pendingSaveQueue[key]) {
-                pendingSaveQueue[key] = { val: parsedVal, inFlight: false };
+                pendingSaveQueue[key] = { val: parsedVal, seq, inFlight: false };
             } else {
                 pendingSaveQueue[key].val = parsedVal;
+                pendingSaveQueue[key].seq = seq;
             }
 
             return processSaveQueue(u, key);
@@ -504,18 +743,54 @@
 
         remove: async function (key) {
             const u = getActiveUser();
-            if (!u) return;
+            if (!u) return false;
 
             const prefix = `u:${u}:`;
+            recentLocalWrites.set(key, Date.now());
             localStorage.removeItem(prefix + key);
+            if (u === 'valam') {
+                localStorage.removeItem(key);
+            }
 
-            if (!isBackendActive || !isDbConnected) return;
+            // Broadcast key removal to other tabs on this machine
             try {
-                await fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
-                    method: 'DELETE',
-                    headers: getHeaders()
-                });
+                const bc = new BroadcastChannel('khata_sync');
+                bc.postMessage({ type: 'day-updated', key: key, deleted: true, senderTab: TAB_ID });
             } catch (e) { }
+
+            const seq = markDirtyOp(u, key, 'del', null);
+
+            if (!isBackendActive || !isDbConnected) {
+                this._scheduleReconnect && this._scheduleReconnect();
+                return false;
+            }
+            try {
+                let res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
+                    method: 'DELETE',
+                    headers: getHeaders(),
+                    cache: 'no-store'
+                }, 8000);
+                if (res.status === 401 || res.status === 403) {
+                    const refreshed = await refreshAuthToken(u);
+                    if (refreshed) {
+                        res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(key), {
+                            method: 'DELETE',
+                            headers: getHeaders(),
+                            cache: 'no-store'
+                        }, 8000);
+                    }
+                }
+                if (res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    if (data && data.success !== false) {
+                        clearDirtyOpIfSeq(u, key, seq);
+                        removeKnownCloudKey(u, key);
+                        return true;
+                    }
+                }
+            } catch (e) { }
+            scheduleDirtyFlush(2500);
+            return false;
         },
 
         getAllKeys: async function () {
@@ -536,9 +811,10 @@
 
             if (isBackendActive && isDbConnected && u) {
                 try {
-                    const res = await fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/keys', {
-                        headers: getHeaders()
-                    });
+                    const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/keys?_t=' + Date.now(), {
+                        headers: getHeaders(),
+                        cache: 'no-store'
+                    }, 8000);
                     if (res.ok) {
                         const json = await res.json();
                         if (json.success && Array.isArray(json.keys)) {
@@ -707,6 +983,13 @@
                 }
                 // Array of objects with name or id (e.g. master_entries, accounts, khata:acc:*)
                 if (key.includes('master_entries') || key.includes('accounts') || key.startsWith('khata:acc:')) {
+                    const isLedger = key.startsWith('khata:acc:');
+                    const getObjKey = (item) => {
+                        if (isLedger) {
+                            return String(item.id || `${item.date || ''}|${item.aavak || 0}|${item.javak || 0}|${item.note || ''}`).trim().toLowerCase();
+                        }
+                        return String(item.name || item.id || '').trim().toLowerCase();
+                    };
                     const map = new Map();
                     rParsed.forEach(item => {
                         if (!item) return;
@@ -714,7 +997,7 @@
                         const idKey = String(item.id || '').trim();
                         if (nameKey && delNames.has(nameKey)) return;
                         if (idKey && delIds.has(idKey)) return;
-                        const k = (item.id || item.name || '').trim().toLowerCase();
+                        const k = getObjKey(item);
                         if (k) map.set(k, item);
                     });
                     lParsed.forEach(item => {
@@ -723,7 +1006,7 @@
                         const idKey = String(item.id || '').trim();
                         if (nameKey && delNames.has(nameKey)) return;
                         if (idKey && delIds.has(idKey)) return;
-                        const k = (item.name || item.id || '').trim().toLowerCase();
+                        const k = getObjKey(item);
                         if (k) {
                             const prev = map.get(k) || {};
                             map.set(k, { ...prev, ...item });
@@ -834,116 +1117,279 @@
             return (localVal !== null && localVal !== undefined && String(localVal).trim() !== '') ? localVal : remoteVal;
         },
 
-        // Full cloud sync: smart merge between local cache and cloud data
+        // Full cloud sync: cloud is authoritative for clean keys; only unsynced dirty local ops merge & push
         syncUserDataFromBackend: async function () {
             const u = getActiveUser();
-            if (!isBackendActive || !isDbConnected || !u) return;
+            if (!isBackendActive || !isDbConnected || !u) return false;
 
             try {
-                const res = await fetch(API_BASE + '/api/data/' + encodeURIComponent(u), {
-                    headers: getHeaders()
-                });
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.success && data.data) {
-                        const prefix = `u:${u}:`;
-                        const remoteData = data.data;
-                        const payloadToPush = {};
+                // First flush any unsynced local writes/deletes from this device
+                await flushDirtyOps(u);
 
-                        // 0. Ensure deleted tombstones from remote are merged into local first
-                        if (remoteData['khata:deleted_ids']) {
-                            const curLocal = localStorage.getItem(prefix + 'khata:deleted_ids') || (u === 'valam' ? localStorage.getItem('khata:deleted_ids') : null);
-                            const mergedIds = this.smartMergeValue('khata:deleted_ids', curLocal, remoteData['khata:deleted_ids']);
-                            const strIds = JSON.stringify(mergedIds);
-                            localStorage.setItem(prefix + 'khata:deleted_ids', strIds);
-                            if (u === 'valam') localStorage.setItem('khata:deleted_ids', strIds);
-                        }
-                        if (remoteData['khata:deleted_names']) {
-                            const curLocal = localStorage.getItem(prefix + 'khata:deleted_names') || (u === 'valam' ? localStorage.getItem('khata:deleted_names') : null);
-                            const mergedNames = this.smartMergeValue('khata:deleted_names', curLocal, remoteData['khata:deleted_names']);
-                            const strNames = JSON.stringify(mergedNames);
-                            localStorage.setItem(prefix + 'khata:deleted_names', strNames);
-                            if (u === 'valam') localStorage.setItem('khata:deleted_names', strNames);
-                        }
+                let res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '?_t=' + Date.now(), {
+                    headers: getHeaders(),
+                    cache: 'no-store'
+                }, 12000);
 
-                        // 1. Process all remote keys with smart merge against local
-                        Object.keys(remoteData).forEach(k => {
-                            const rVal = remoteData[k];
-                            const localRaw = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
-
-                            let finalVal = rVal;
-                            if (localRaw !== null && localRaw !== undefined) {
-                                finalVal = this.smartMergeValue(k, localRaw, rVal);
-                            } else {
-                                finalVal = this.smartMergeValue(k, null, rVal);
-                            }
-
-                            const strVal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
-                            localStorage.setItem(prefix + k, strVal);
-                            if (u === 'valam') {
-                                localStorage.setItem(k, strVal);
-                            }
-
-                            // If local had additions or cleaned out deletions, push back to cloud
-                            const rStr = typeof rVal === 'object' ? JSON.stringify(rVal) : String(rVal);
-                            if (strVal !== rStr) {
-                                payloadToPush[k] = finalVal;
-                            }
-                        });
-
-                        // Ensure local tombstones are included in payloadToPush
-                        const curDelIds = this.getDeletedIdsSet();
-                        if (curDelIds.size > 0) {
-                            payloadToPush['khata:deleted_ids'] = Array.from(curDelIds);
-                        }
-                        const curDelNames = this.getDeletedNamesSet();
-                        if (curDelNames.size > 0) {
-                            payloadToPush['khata:deleted_names'] = Array.from(curDelNames);
-                        }
-
-                        // 2. Preserve & push any local keys that were NOT in remoteData
-                        for (let i = 0; i < localStorage.length; i++) {
-                            const lk = localStorage.key(i);
-                            if (lk && lk.startsWith(prefix)) {
-                                const bareKey = lk.slice(prefix.length);
-                                if (!(bareKey in remoteData)) {
-                                    const rawVal = localStorage.getItem(lk);
-                                    try {
-                                        payloadToPush[bareKey] = JSON.parse(rawVal);
-                                    } catch (e) {
-                                        payloadToPush[bareKey] = rawVal;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Also check unprefixed legacy keys for Valam
-                        if (u === 'valam') {
-                            for (let i = 0; i < localStorage.length; i++) {
-                                const lk = localStorage.key(i);
-                                if (lk && (lk.startsWith('khata:') || lk.startsWith('accounting_') || lk.startsWith('active_') || lk.startsWith('global_company_name') || lk.startsWith('khata_pagar_data'))) {
-                                    if (!(lk in remoteData)) {
-                                        const rawVal = localStorage.getItem(lk);
-                                        try { payloadToPush[lk] = JSON.parse(rawVal); } catch (e) { payloadToPush[lk] = rawVal; }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Push merged changes to backend
-                        if (Object.keys(payloadToPush).length > 0) {
-                            await fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
-                                method: 'POST',
-                                headers: getHeaders(),
-                                body: JSON.stringify({ items: payloadToPush })
-                            }).catch(() => { });
-                        }
-
-                        if (data.serverTime) lastSyncTime = data.serverTime;
-                        this.notifySyncListeners(Object.keys(remoteData));
+                if (res.status === 401 || res.status === 403) {
+                    const refreshed = await refreshAuthToken(u);
+                    if (refreshed) {
+                        res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '?_t=' + Date.now(), {
+                            headers: getHeaders(),
+                            cache: 'no-store'
+                        }, 12000);
                     }
                 }
-            } catch (e) { }
+
+                if (!res.ok) return false;
+                const data = await res.json();
+                if (!data || !data.success || !data.data) return false;
+
+                const prefix = `u:${u}:`;
+                const remoteData = data.data;
+                const dirtyOps = getDirtyOps(u);
+                const knownKeys = getKnownCloudKeys(u);
+                const payloadToPush = {};
+                const deletedKeysToPush = [];
+                const changedKeys = [];
+                const hasRemoteData = Object.keys(remoteData).length > 0;
+
+                const setLocalKey = (k, val) => {
+                    const strVal = (val !== null && typeof val === 'object') ? JSON.stringify(val) : String(val);
+                    const prev = localStorage.getItem(prefix + k);
+                    localStorage.setItem(prefix + k, strVal);
+                    if (u === 'valam') localStorage.setItem(k, strVal);
+                    if (prev !== strVal) changedKeys.push(k);
+                };
+
+                const delLocalKey = (k) => {
+                    const had = localStorage.getItem(prefix + k) !== null || (u === 'valam' && localStorage.getItem(k) !== null);
+                    localStorage.removeItem(prefix + k);
+                    if (u === 'valam') localStorage.removeItem(k);
+                    if (had) changedKeys.push(k);
+                };
+
+                // 0. Reconcile deleted tombstones first
+                ['khata:deleted_ids', 'khata:deleted_names'].forEach(tKey => {
+                    const rVal = remoteData[tKey];
+                    const curLocal = localStorage.getItem(prefix + tKey) || (u === 'valam' ? localStorage.getItem(tKey) : null);
+                    if (dirtyOps[tKey] && dirtyOps[tKey].op === 'set') {
+                        const merged = rVal !== undefined ? this.smartMergeValue(tKey, curLocal, rVal) : JSON.parse(curLocal || '[]');
+                        setLocalKey(tKey, merged);
+                        payloadToPush[tKey] = merged;
+                    } else if (rVal !== undefined && rVal !== null) {
+                        setLocalKey(tKey, rVal);
+                    } else if (knownKeys.has(tKey)) {
+                        delLocalKey(tKey);
+                    }
+                });
+
+                const hasDirtyTombstones = Boolean(dirtyOps['khata:deleted_ids'] || dirtyOps['khata:deleted_names']);
+
+                // 1. Reconcile all keys present in cloud
+                Object.keys(remoteData).forEach(k => {
+                    if (k === 'khata:deleted_ids' || k === 'khata:deleted_names') return;
+                    if (!isSyncableDataKey(k)) return;
+
+                    const rVal = remoteData[k];
+                    const dOp = dirtyOps[k];
+
+                    if (dOp) {
+                        if (dOp.op === 'del') {
+                            delLocalKey(k);
+                            deletedKeysToPush.push(k);
+                        } else {
+                            const localRaw = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
+                            const finalVal = (localRaw !== null && localRaw !== undefined)
+                                ? this.smartMergeValue(k, localRaw, rVal)
+                                : this.smartMergeValue(k, null, rVal);
+                            setLocalKey(k, finalVal);
+                            payloadToPush[k] = finalVal;
+                        }
+                    } else {
+                        // Cloud is authoritative for clean local keys (adopts new, edited, and deleted items cleanly!)
+                        const finalVal = hasDirtyTombstones ? this.smartMergeValue(k, null, rVal) : rVal;
+                        setLocalKey(k, finalVal);
+                        if (hasDirtyTombstones) {
+                            const strFinal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
+                            const strR = typeof rVal === 'object' ? JSON.stringify(rVal) : String(rVal);
+                            if (strFinal !== strR) payloadToPush[k] = finalVal;
+                        }
+                    }
+                });
+
+                // 2. Reconcile local keys NOT present in remoteData
+                const localKeysSet = new Set();
+                for (let i = 0; i < localStorage.length; i++) {
+                    const lk = localStorage.key(i);
+                    if (!lk) continue;
+                    if (lk.startsWith(prefix)) {
+                        localKeysSet.add(lk.slice(prefix.length));
+                    } else if (u === 'valam' && isSyncableDataKey(lk)) {
+                        localKeysSet.add(lk);
+                    }
+                }
+
+                const delIds = this.getDeletedIdsSet();
+                const delNames = this.getDeletedNamesSet();
+
+                localKeysSet.forEach(bareKey => {
+                    if (!isSyncableDataKey(bareKey)) return;
+                    if (bareKey in remoteData) return;
+
+                    const dOp = dirtyOps[bareKey];
+                    if (dOp) {
+                        if (dOp.op === 'del') {
+                            delLocalKey(bareKey);
+                            deletedKeysToPush.push(bareKey);
+                        } else {
+                            payloadToPush[bareKey] = dOp.val;
+                        }
+                        return;
+                    }
+
+                    // Key was previously synced from/to cloud and is now gone on server -> deleted on another device!
+                    if (knownKeys.has(bareKey)) {
+                        delLocalKey(bareKey);
+                        return;
+                    }
+
+                    // Key not in knownKeys and not dirty:
+                    // If server already has data, don't resurrect orphaned/tombstoned accounts
+                    if (hasRemoteData && bareKey.startsWith('khata:acc:')) {
+                        const accId = bareKey.slice('khata:acc:'.length);
+                        const accNameLower = accId.startsWith('auto:') ? accId.slice(5).trim().toLowerCase() : '';
+                        if (delIds.has(accId) || (accNameLower && delNames.has(accNameLower))) {
+                            delLocalKey(bareKey);
+                            return;
+                        }
+                    }
+
+                    const rawVal = localStorage.getItem(prefix + bareKey) || (u === 'valam' ? localStorage.getItem(bareKey) : null);
+                    if (rawVal === null || rawVal === undefined) return;
+                    let parsed = rawVal;
+                    try { parsed = JSON.parse(rawVal); } catch (e) { }
+
+                    // Upload genuine unseeded local data (e.g. first-time cloud migration)
+                    payloadToPush[bareKey] = parsed;
+                });
+
+                // 3. Push only genuinely new/dirty merged changes
+                if (Object.keys(payloadToPush).length > 0 || deletedKeysToPush.length > 0) {
+                    const batchRes = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                        method: 'POST',
+                        headers: getHeaders(),
+                        body: JSON.stringify({ items: payloadToPush, deletedKeys: deletedKeysToPush }),
+                        cache: 'no-store'
+                    }, 12000).catch(() => null);
+
+                    if (batchRes && batchRes.ok) {
+                        Object.keys(payloadToPush).forEach(k => {
+                            if (dirtyOps[k]) clearDirtyOpIfSeq(u, k, dirtyOps[k].seq);
+                        });
+                        deletedKeysToPush.forEach(k => {
+                            if (dirtyOps[k]) clearDirtyOpIfSeq(u, k, dirtyOps[k].seq);
+                        });
+                    }
+                }
+
+                // 4. Update known cloud key set
+                const nextKnown = new Set(Object.keys(remoteData));
+                Object.keys(payloadToPush).forEach(k => nextKnown.add(k));
+                deletedKeysToPush.forEach(k => nextKnown.delete(k));
+                saveKnownCloudKeys(u, nextKnown);
+
+                initialSyncDone = true;
+                if (data.serverTime) lastSyncTime = data.serverTime;
+
+                if (changedKeys.length > 0 || !this._notifiedOnce) {
+                    this._notifiedOnce = true;
+                    this.notifySyncListeners(changedKeys.length > 0 ? changedKeys : Object.keys(remoteData));
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
+        },
+
+        _scheduleReconnect: function () {
+            if (reconnectTimer) return;
+            reconnectTimer = setInterval(async () => {
+                if (isBackendActive && isDbConnected) {
+                    clearInterval(reconnectTimer);
+                    reconnectTimer = null;
+                    return;
+                }
+                await this._probeAndConnect();
+            }, 4000);
+        },
+
+        _probeAndConnect: async function () {
+            const loc = window.location;
+            const isHttps = loc.protocol === 'https:' || loc.hostname.includes('vercel.app');
+            const isHttpDirect = loc.protocol === 'http:' && loc.hostname;
+            const candidates = isHttps
+                ? ['']
+                : (isHttpDirect
+                    ? ['', API_BASE, loc.protocol + '//' + loc.hostname + ':5000', 'http://localhost:5000']
+                    : [API_BASE, 'http://localhost:5000', '']
+                  ).filter((v, idx, arr) => v !== null && v !== undefined && arr.indexOf(v) === idx);
+
+            let connectedCandidate = null;
+            let healthData = null;
+
+            for (const cand of candidates) {
+                try {
+                    const url = (cand ? cand : '') + '/api/health?_t=' + Date.now();
+                    const timeoutMs = cand === '' ? 9000 : 2500;
+                    const res = await fetchWithTimeout(url, { method: 'GET', cache: 'no-store' }, timeoutMs);
+                    if (res.ok) {
+                        const data = await res.json().catch(() => ({}));
+                        if (data && data.status === 'ok') {
+                            connectedCandidate = cand;
+                            healthData = data;
+                            break;
+                        }
+                    }
+                } catch (e) { }
+            }
+
+            if (connectedCandidate !== null && healthData) {
+                API_BASE = connectedCandidate;
+                this.API_BASE = connectedCandidate;
+                try {
+                    if (connectedCandidate) localStorage.setItem('app_server_url', connectedCandidate);
+                    else localStorage.removeItem('app_server_url');
+                } catch (e) { }
+
+                isBackendActive = true;
+                isConfigured = Boolean(healthData.configured);
+                const dbState = healthData.database;
+                isDbConnected = dbState === 'connected' || dbState === 'fallback_cloud_ready';
+
+                if (dbState === 'not_configured') {
+                    this.updateStatusBadge('offline', 'No Cloud DB (Set MONGO_URI)');
+                    return false;
+                }
+
+                this.updateStatusBadge(isDbConnected ? 'synced' : 'offline', isDbConnected ? null : 'Connecting Cloud...');
+
+                if (isDbConnected) {
+                    if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+                    await this.syncUserDataFromBackend();
+                    this.startPeriodicSync();
+                    return true;
+                } else {
+                    this._scheduleReconnect();
+                    return false;
+                }
+            } else {
+                isBackendActive = false;
+                isDbConnected = false;
+                this.updateStatusBadge('offline', 'Offline (Local Only)');
+                this._scheduleReconnect();
+                return false;
+            }
         },
 
         startPeriodicSync: function () {
@@ -953,20 +1399,26 @@
                 this.pollSync();
             }, 2000);
 
-            // Instant sync on window focus or wake-up (guarded against scroll-induced focus/visibility events)
+            // Instant sync on window focus, wake-up, or network recovery
             if (!this._listenersBound) {
                 this._listenersBound = true;
                 let _lastScrollTs = 0;
                 window.addEventListener('scroll', () => { _lastScrollTs = Date.now(); }, { passive: true });
                 window.addEventListener('focus', () => {
                     if (Date.now() - _lastScrollTs < 1500) return;
-                    this.pollSync();
+                    if (isBackendActive && isDbConnected) this.pollSync();
+                    else this._probeAndConnect();
                 });
                 document.addEventListener('visibilitychange', () => {
                     if (document.visibilityState === 'visible') {
                         if (Date.now() - _lastScrollTs < 1500) return;
-                        this.pollSync();
+                        if (isBackendActive && isDbConnected) this.pollSync();
+                        else this._probeAndConnect();
                     }
+                });
+                window.addEventListener('online', () => {
+                    if (isBackendActive && isDbConnected) this.pollSync();
+                    else this._probeAndConnect();
                 });
             }
         },
@@ -977,73 +1429,111 @@
 
             try {
                 isSyncing = true;
-                let url = API_BASE + '/api/data/' + encodeURIComponent(u) + '/sync';
-                if (lastSyncTime) {
-                    url += '?since=' + encodeURIComponent(lastSyncTime);
+
+                // Ensure full initial sync succeeded before using delta ?since=
+                if (!initialSyncDone) {
+                    await this.syncUserDataFromBackend();
+                    return;
                 }
-                const res = await fetch(url, { headers: getHeaders(), cache: 'no-cache' });
-                if (res.ok) {
-                    const json = await res.json();
-                    if (json.success && json.data) {
-                        const keys = Object.keys(json.data);
-                        // LOCAL_WRITE_GRACE_MS: ignore remote echo for keys we wrote locally recently
-                        const LOCAL_WRITE_GRACE_MS = 8000;
-                        const now = Date.now();
-                        const appliedKeys = [];
-                        if (keys.length > 0) {
-                            const prefix = `u:${u}:`;
 
-                            // 0. Process remote tombstones first if present
-                            if (json.data['khata:deleted_ids']) {
-                                const cur = localStorage.getItem(prefix + 'khata:deleted_ids') || (u === 'valam' ? localStorage.getItem('khata:deleted_ids') : null);
-                                const m = this.smartMergeValue('khata:deleted_ids', cur, json.data['khata:deleted_ids']);
-                                const s = JSON.stringify(m);
-                                localStorage.setItem(prefix + 'khata:deleted_ids', s);
-                                if (u === 'valam') localStorage.setItem('khata:deleted_ids', s);
-                            }
-                            if (json.data['khata:deleted_names']) {
-                                const cur = localStorage.getItem(prefix + 'khata:deleted_names') || (u === 'valam' ? localStorage.getItem('khata:deleted_names') : null);
-                                const m = this.smartMergeValue('khata:deleted_names', cur, json.data['khata:deleted_names']);
-                                const s = JSON.stringify(m);
-                                localStorage.setItem(prefix + 'khata:deleted_names', s);
-                                if (u === 'valam') localStorage.setItem('khata:deleted_names', s);
-                            }
+                // Flush any pending dirty writes first
+                await flushDirtyOps(u);
 
-                            keys.forEach(k => {
-                                // Skip keys still being saved
-                                if (pendingSaveQueue[k]) return;
-                                // Skip keys written locally within grace period (prevents overwriting active user edits)
-                                const lastWrite = recentLocalWrites.get(k);
-                                if (lastWrite && (now - lastWrite) < LOCAL_WRITE_GRACE_MS) return;
-                                const val = json.data[k];
-                                const localRaw = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
-                                let finalVal = val;
-                                if (localRaw !== null && localRaw !== undefined) {
-                                    finalVal = this.smartMergeValue(k, localRaw, val);
-                                } else {
-                                    finalVal = this.smartMergeValue(k, null, val);
-                                }
-                                const strVal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
-                                localStorage.setItem(prefix + k, strVal);
-                                if (u === 'valam') {
-                                    localStorage.setItem(k, strVal);
-                                }
-                                appliedKeys.push(k);
-                            });
-                            if (appliedKeys.length > 0) {
-                                this.notifySyncListeners(appliedKeys);
-                                try {
-                                    const bc = new BroadcastChannel('khata_sync');
-                                    bc.postMessage({ type: 'day-updated', keys: appliedKeys, senderTab: TAB_ID });
-                                } catch (e) { }
-                                this.updateStatusBadge('synced', 'Synced across devices');
-                            }
-                        }
-                        // Clean stale entries from recentLocalWrites
-                        recentLocalWrites.forEach((ts, k) => { if (now - ts > LOCAL_WRITE_GRACE_MS * 2) recentLocalWrites.delete(k); });
-                        if (json.serverTime) lastSyncTime = json.serverTime;
+                const pollStartedAt = Date.now();
+                let url = API_BASE + '/api/data/' + encodeURIComponent(u) + '/sync?_t=' + pollStartedAt;
+                if (lastSyncTime) {
+                    url += '&since=' + encodeURIComponent(lastSyncTime);
+                }
+
+                let res = await fetchWithTimeout(url, { headers: getHeaders(), cache: 'no-store' }, 8000);
+                if (res.status === 401 || res.status === 403) {
+                    const refreshed = await refreshAuthToken(u);
+                    if (refreshed) {
+                        res = await fetchWithTimeout(url, { headers: getHeaders(), cache: 'no-store' }, 8000);
                     }
                 }
+                if (!res.ok) return;
+
+                const json = await res.json();
+                if (!json || !json.success || !json.data) return;
+
+                const keys = Object.keys(json.data);
+                const prefix = `u:${u}:`;
+                const dirtyOps = getDirtyOps(u);
+                const knownKeys = getKnownCloudKeys(u);
+                const appliedKeys = [];
+
+                const applyRemoteVal = (k, val) => {
+                    const strVal = (val !== null && typeof val === 'object') ? JSON.stringify(val) : String(val);
+                    const prev = localStorage.getItem(prefix + k);
+                    localStorage.setItem(prefix + k, strVal);
+                    if (u === 'valam') localStorage.setItem(k, strVal);
+                    knownKeys.add(k);
+                    if (prev !== strVal) appliedKeys.push(k);
+                };
+
+                // 0. Process remote tombstones first if not dirty locally
+                ['khata:deleted_ids', 'khata:deleted_names'].forEach(tKey => {
+                    if (json.data[tKey] !== undefined && !dirtyOps[tKey] && !pendingSaveQueue[tKey]) {
+                        const lastWrite = recentLocalWrites.get(tKey) || 0;
+                        if (lastWrite < pollStartedAt - 2500) {
+                            applyRemoteVal(tKey, json.data[tKey]);
+                        }
+                    }
+                });
+
+                // 1. Apply updated remote keys verbatim unless this device has an unsaved/active local write on that key
+                keys.forEach(k => {
+                    if (k === 'khata:deleted_ids' || k === 'khata:deleted_names') return;
+                    if (!isSyncableDataKey(k)) return;
+                    if (pendingSaveQueue[k] || dirtyOps[k]) return;
+                    const lastWrite = recentLocalWrites.get(k) || 0;
+                    if (lastWrite >= pollStartedAt - 2500) return;
+
+                    applyRemoteVal(k, json.data[k]);
+                });
+
+                // 2. Propagate remote key deletions (when server provides active allKeys list)
+                if (Array.isArray(json.allKeys)) {
+                    const remoteKeySet = new Set(json.allKeys);
+                    const localToCheck = new Set();
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const lk = localStorage.key(i);
+                        if (!lk) continue;
+                        if (lk.startsWith(prefix)) localToCheck.add(lk.slice(prefix.length));
+                        else if (u === 'valam' && isSyncableDataKey(lk)) localToCheck.add(lk);
+                    }
+                    localToCheck.forEach(k => {
+                        if (!isSyncableDataKey(k)) return;
+                        if (remoteKeySet.has(k)) return;
+                        if (pendingSaveQueue[k] || dirtyOps[k]) return;
+                        const lastWrite = recentLocalWrites.get(k) || 0;
+                        if (lastWrite >= pollStartedAt - 2500) return;
+                        if (knownKeys.has(k)) {
+                            localStorage.removeItem(prefix + k);
+                            if (u === 'valam') localStorage.removeItem(k);
+                            knownKeys.delete(k);
+                            appliedKeys.push(k);
+                        }
+                    });
+                    remoteKeySet.forEach(k => knownKeys.add(k));
+                }
+
+                saveKnownCloudKeys(u, knownKeys);
+
+                if (appliedKeys.length > 0) {
+                    this.notifySyncListeners(appliedKeys);
+                    try {
+                        const bc = new BroadcastChannel('khata_sync');
+                        bc.postMessage({ type: 'day-updated', keys: appliedKeys, senderTab: TAB_ID });
+                    } catch (e) { }
+                    this.updateStatusBadge('synced', 'Synced across devices');
+                }
+
+                // Clean stale entries from recentLocalWrites
+                const now = Date.now();
+                recentLocalWrites.forEach((ts, k) => { if (now - ts > 15000) recentLocalWrites.delete(k); });
+                if (json.serverTime) lastSyncTime = json.serverTime;
             } catch (e) {
             } finally {
                 isSyncing = false;
@@ -1079,56 +1569,8 @@
             renderAccountModal();
             this.updateUi();
 
-            // Health check with smart candidate probing across network
-            const isHttps = window.location.protocol === 'https:' || window.location.hostname.includes('vercel.app');
-            const candidates = isHttps ? [
-                '',
-                API_BASE && API_BASE.startsWith('https:') ? API_BASE : ''
-            ].filter((v, idx, arr) => arr.indexOf(v) === idx) : [
-                API_BASE,
-                '',
-                'http://localhost:5000',
-                'http://192.168.1.17:5000',
-                (window.location.protocol + '//' + window.location.hostname + ':5000')
-            ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+            await this._probeAndConnect();
 
-            let connectedCandidate = null;
-            let healthData = null;
-
-            for (const cand of candidates) {
-                try {
-                    const url = (cand ? cand : '') + '/api/health';
-                    const res = await fetch(url, { method: 'GET', headers: { 'Cache-Control': 'no-cache' } });
-                    if (res.ok) {
-                        const data = await res.json().catch(() => ({}));
-                        if (data && data.status === 'ok') {
-                            connectedCandidate = cand;
-                            healthData = data;
-                            break;
-                        }
-                    }
-                } catch (e) { }
-            }
-
-            if (connectedCandidate !== null && healthData) {
-                API_BASE = connectedCandidate;
-                this.API_BASE = connectedCandidate;
-                try { localStorage.setItem('app_server_url', connectedCandidate); } catch (e) { }
-                isBackendActive = true;
-                isDbConnected = healthData.database === 'connected' || healthData.database === 'fallback_cloud_ready';
-                isConfigured = Boolean(healthData.configured);
-
-                this.updateStatusBadge(isDbConnected ? 'synced' : 'offline');
-
-                if (isDbConnected) {
-                    await this.syncUserDataFromBackend();
-                    this.startPeriodicSync();
-                }
-            } else {
-                isBackendActive = false;
-                isDbConnected = false;
-                this.updateStatusBadge('offline', 'Offline (Local Only)');
-            }
             if (initPromiseResolve) {
                 initPromiseResolve(true);
             }

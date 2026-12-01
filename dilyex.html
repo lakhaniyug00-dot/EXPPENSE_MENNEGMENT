@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.6"></script>
+    <script src="api.js?v=3.7"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -2366,11 +2366,11 @@
             try {
                 if (window.storage) await window.storage.set(uk, v, false);
                 userLocalSet(k, v);
-                if (window.AppAPI) AppAPI.set(k, v);
+                if (window.AppAPI) await AppAPI.set(k, v);
                 return true;
             } catch (e) {
                 userLocalSet(k, v);
-                if (window.AppAPI) AppAPI.set(k, v);
+                if (window.AppAPI) await AppAPI.set(k, v);
                 return false;
             }
         };
@@ -2380,10 +2380,10 @@
             try {
                 if (window.storage && window.storage.remove) await window.storage.remove(uk, false);
                 userLocalRemove(k);
-                if (window.AppAPI) AppAPI.remove(k);
+                if (window.AppAPI) await AppAPI.remove(k);
             } catch (e) {
                 userLocalRemove(k);
-                if (window.AppAPI) AppAPI.remove(k);
+                if (window.AppAPI) await AppAPI.remove(k);
             }
         };
 
@@ -2396,7 +2396,7 @@
 
         let isSyncPending = false;
         async function applyBackgroundSync() {
-            if (isAnyInputFocused()) {
+            if (isAnyInputFocused() || ($('overlay') && $('overlay').classList.contains('open'))) {
                 isSyncPending = true;
                 return;
             }
@@ -2414,6 +2414,9 @@
             renderIncome();
             renderExpense();
             renderTotals();
+            if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
+                await buildReport();
+            }
         }
 
         // When user finishes typing and blurs, apply any sync that arrived while typing
@@ -2721,7 +2724,7 @@
             const ok = await storageSet('khata:day:' + toKey(currentDate), JSON.stringify(dayData));
             setStatus(ok ? 'Saved.' : 'Could not save — storage unavailable.', !ok);
             // Notify khata.html in other tabs to refresh
-            try { syncChannel.postMessage({ type: 'day-updated' }); } catch (e) { }
+            try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
         }
 
         async function loadPrevNet() {
@@ -3616,7 +3619,10 @@
         }
 
         function openModal() { $('overlay').classList.add('open'); resetModal(); loadCompanyNameInModal(); loadYearInModal(); checkAndAutoPopulateMaster(); setTimeout(() => $('expName').focus(), 80); }
-        function closeModal() { $('overlay').classList.remove('open'); }
+        function closeModal() {
+            $('overlay').classList.remove('open');
+            if (!isAnyInputFocused() && isSyncPending) applyBackgroundSync();
+        }
         /* ── RENAME CATEGORY ACROSS ALL STORAGE ── */
         async function renameCategory(oldCat, newCat) {
             if (!oldCat || !newCat || oldCat.trim() === newCat.trim()) return;
@@ -4657,9 +4663,12 @@
         /* ── REPORT ── */
 
         let repCatFilters = new Set(); // currently selected category filters (empty = All)
-        function openReportModal() {
+        async function openReportModal() {
             repCatFilters.clear();
             $('reportOverlay').classList.add('open');
+            if (window.AppAPI && AppAPI.isAvailable() && typeof AppAPI.pollSync === 'function') {
+                await AppAPI.pollSync();
+            }
             buildRepCatPills();
             buildReport();
         }

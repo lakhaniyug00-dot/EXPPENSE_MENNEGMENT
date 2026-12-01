@@ -17,6 +17,13 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+app.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+    next();
+});
 
 // ── Security & Password Utilities (No external dependencies) ──
 const AUTH_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'expense-management-cloud-secret-2026';
@@ -73,11 +80,15 @@ userDataSchema.index({ username: 1, key: 1 }, { unique: true });
 const Account = mongoose.models.Account || mongoose.model('Account', accountSchema);
 const UserData = mongoose.models.UserData || mongoose.model('UserData', userDataSchema);
 
-// ── Database Connection with Serverless Caching ──
+// ── Database Connection with Serverless Caching & Auto-Reconnect ──
 let cachedPromise = null;
 
+mongoose.connection.on('disconnected', () => { cachedPromise = null; });
+mongoose.connection.on('error', () => { cachedPromise = null; });
+
 async function connectDB() {
-    if (mongoose.connection.readyState === 1) {
+    const state = mongoose.connection.readyState;
+    if (state === 1) {
         return mongoose.connection;
     }
 
@@ -86,12 +97,17 @@ async function connectDB() {
         return null;
     }
 
-    if (!cachedPromise) {
+    // Only reuse cachedPromise if actively connecting (readyState === 2)
+    if (state !== 2 || !cachedPromise) {
         cachedPromise = mongoose.connect(MONGO_URI, {
             bufferCommands: false,
-            serverSelectionTimeoutMS: 4000,
-            connectTimeoutMS: 4000,
+            serverSelectionTimeoutMS: 9000,
+            connectTimeoutMS: 9000,
+            socketTimeoutMS: 20000,
             maxPoolSize: 10
+        }).then(m => {
+            if (mongoose.connection.readyState !== 1) cachedPromise = null;
+            return m;
         }).catch(err => {
             console.warn('[MongoDB Connect Warning]', err.message);
             cachedPromise = null;
@@ -148,10 +164,10 @@ function requireUserAccess(req, res, next) {
 // ── API Router ──
 const router = express.Router();
 
-// Health Check — Always returns 200 OK
+// Health Check — Always returns 200 OK with accurate database state
 router.get('/health', async (req, res) => {
-    let dbStatus = 'fallback_cloud_ready';
     const isConfigured = Boolean(process.env.MONGO_URI);
+    let dbStatus = isConfigured ? 'disconnected' : 'not_configured';
 
     if (mongoose.connection.readyState === 1) {
         dbStatus = 'connected';
@@ -359,19 +375,26 @@ router.delete('/accounts/:username', ensureDbAttempt, requireUserAccess, async (
 
 // ── User Data Endpoints (Cloud Sync) ──
 
+function checkDbRequired(res) {
+    if (process.env.MONGO_URI && !isDbOnline()) {
+        res.status(503).json({ success: false, dbOffline: true, error: 'Database unavailable, please retry' });
+        return false;
+    }
+    return true;
+}
+
 // Keys
 router.get('/data/:username/keys', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         if (isDbOnline()) {
-            try {
-                const records = await UserData.find({ username: u }).select('key updatedAt').lean();
-                return res.json({
-                    success: true,
-                    keys: records.map(r => r.key),
-                    items: records.map(r => ({ key: r.key, updatedAt: r.updatedAt }))
-                });
-            } catch (e) { }
+            const records = await UserData.find({ username: u }).select('key updatedAt').lean();
+            return res.json({
+                success: true,
+                keys: records.map(r => r.key),
+                items: records.map(r => ({ key: r.key, updatedAt: r.updatedAt }))
+            });
         }
 
         const mem = getMemoryDataForUser(u);
@@ -382,165 +405,170 @@ router.get('/data/:username/keys', ensureDbAttempt, requireUserAccess, async (re
             items: keys.map(k => ({ key: k, updatedAt: new Date() }))
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
-// Delta sync
+// Delta sync (includes active key list so remote deletions propagate immediately)
 router.get('/data/:username/sync', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         if (isDbOnline()) {
-            try {
-                const filter = { username: u };
-                if (req.query.since) {
-                    const sinceDate = new Date(req.query.since);
-                    if (!isNaN(sinceDate.getTime())) {
-                        const safeTime = new Date(Math.max(0, sinceDate.getTime() - 1000));
-                        filter.updatedAt = { $gte: safeTime };
-                    }
+            const filter = { username: u };
+            if (req.query.since) {
+                const sinceDate = new Date(req.query.since);
+                if (!isNaN(sinceDate.getTime())) {
+                    // 5-second safety overlap prevents missing concurrent/in-flight writes
+                    const safeTime = new Date(Math.max(0, sinceDate.getTime() - 5000));
+                    filter.updatedAt = { $gte: safeTime };
                 }
-                const records = await UserData.find(filter).lean();
-                const dataMap = {};
-                records.forEach(r => { dataMap[r.key] = r.value; });
-                return res.json({
-                    success: true,
-                    data: dataMap,
-                    count: records.length,
-                    serverTime: new Date().toISOString()
-                });
-            } catch (e) { }
+            }
+            const [records, keyDocs] = await Promise.all([
+                UserData.find(filter).lean(),
+                UserData.find({ username: u }).select('key').lean()
+            ]);
+            const dataMap = {};
+            records.forEach(r => { dataMap[r.key] = r.value; });
+            return res.json({
+                success: true,
+                data: dataMap,
+                allKeys: keyDocs.map(r => r.key),
+                count: records.length,
+                serverTime: new Date().toISOString()
+            });
         }
 
         const mem = getMemoryDataForUser(u);
         res.json({
             success: true,
             data: mem,
+            allKeys: Object.keys(mem),
             count: Object.keys(mem).length,
             serverTime: new Date().toISOString()
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
 // Full user data
 router.get('/data/:username', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         if (isDbOnline()) {
-            try {
-                const records = await UserData.find({ username: u }).lean();
-                const dataMap = {};
-                records.forEach(r => { dataMap[r.key] = r.value; });
-                return res.json({ success: true, data: dataMap, serverTime: new Date().toISOString() });
-            } catch (e) { }
+            const records = await UserData.find({ username: u }).lean();
+            const dataMap = {};
+            records.forEach(r => { dataMap[r.key] = r.value; });
+            return res.json({ success: true, data: dataMap, serverTime: new Date().toISOString() });
         }
 
         const mem = getMemoryDataForUser(u);
         res.json({ success: true, data: mem, serverTime: new Date().toISOString() });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
 // Get specific key
 router.get('/data/:username/:key', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
 
         if (isDbOnline()) {
-            try {
-                const record = await UserData.findOne({ username: u, key: k });
-                return res.json({ success: true, value: record ? record.value : null });
-            } catch (e) { }
+            const record = await UserData.findOne({ username: u, key: k }).lean();
+            return res.json({ success: true, value: record ? record.value : null });
         }
 
         const mem = getMemoryDataForUser(u);
         res.json({ success: true, value: mem[k] !== undefined ? mem[k] : null });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
-// Batch save multiple keys
+// Batch save multiple keys (and optional deletedKeys array)
 router.post('/data/:username/batch', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         const items = req.body.items || {};
+        const deletedKeys = Array.isArray(req.body.deletedKeys) ? req.body.deletedKeys : [];
         const now = new Date();
 
-        // Save to memory
-        const mem = getMemoryDataForUser(u);
-        Object.keys(items).forEach(k => { mem[k] = items[k]; });
-
         if (isDbOnline()) {
-            try {
-                const ops = Object.keys(items).map(k => ({
-                    updateOne: {
-                        filter: { username: u, key: k },
-                        update: { $set: { username: u, key: k, value: items[k], updatedAt: now } },
-                        upsert: true
-                    }
-                }));
-                if (ops.length > 0) {
-                    await UserData.bulkWrite(ops);
+            const ops = Object.keys(items).map(k => ({
+                updateOne: {
+                    filter: { username: u, key: k },
+                    update: { $set: { username: u, key: k, value: items[k], updatedAt: now } },
+                    upsert: true
                 }
-            } catch (e) { }
+            }));
+            deletedKeys.forEach(dk => {
+                if (dk) ops.push({ deleteOne: { filter: { username: u, key: dk } } });
+            });
+            if (ops.length > 0) {
+                await UserData.bulkWrite(ops);
+            }
+            return res.json({ success: true, count: ops.length, serverTime: now.toISOString() });
         }
 
-        res.json({ success: true, count: Object.keys(items).length, serverTime: now.toISOString() });
+        const mem = getMemoryDataForUser(u);
+        Object.keys(items).forEach(k => { mem[k] = items[k]; });
+        deletedKeys.forEach(dk => { if (dk) delete mem[dk]; });
+
+        res.json({ success: true, count: Object.keys(items).length + deletedKeys.length, serverTime: now.toISOString() });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
 // Save specific key
 router.post('/data/:username/:key', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
         const val = req.body.value !== undefined ? req.body.value : null;
+        const now = new Date();
+
+        if (isDbOnline()) {
+            await UserData.findOneAndUpdate(
+                { username: u, key: k },
+                { $set: { username: u, key: k, value: val, updatedAt: now } },
+                { upsert: true, new: true }
+            );
+            return res.json({ success: true, serverTime: now.toISOString() });
+        }
 
         const mem = getMemoryDataForUser(u);
         mem[k] = val;
-
-        const now = new Date();
-        if (isDbOnline()) {
-            try {
-                await UserData.findOneAndUpdate(
-                    { username: u, key: k },
-                    { $set: { username: u, key: k, value: val, updatedAt: now } },
-                    { upsert: true, new: true }
-                );
-            } catch (e) { }
-        }
-
         res.json({ success: true, serverTime: now.toISOString() });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 
 // Delete specific key
 router.delete('/data/:username/:key', ensureDbAttempt, requireUserAccess, async (req, res) => {
     try {
+        if (!checkDbRequired(res)) return;
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
 
-        const mem = getMemoryDataForUser(u);
-        delete mem[k];
-
         if (isDbOnline()) {
-            try {
-                await UserData.deleteOne({ username: u, key: k });
-            } catch (e) { }
+            await UserData.deleteOne({ username: u, key: k });
+            return res.json({ success: true, serverTime: new Date().toISOString() });
         }
 
-        res.json({ success: true });
+        const mem = getMemoryDataForUser(u);
+        delete mem[k];
+        res.json({ success: true, serverTime: new Date().toISOString() });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(503).json({ success: false, dbOffline: true, error: err.message });
     }
 });
 

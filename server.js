@@ -17,6 +17,13 @@ const AUTH_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'exp
 app.use(cors());
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+    next();
+});
 
 // Serve frontend static files
 app.use(express.static(__dirname));
@@ -354,6 +361,7 @@ app.delete('/api/accounts/:username', requireUserAccess, async (req, res) => {
 // User Data: Keys list
 app.get('/api/data/:username/keys', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const records = await UserData.find({ username: u }).select('key updatedAt').lean();
         res.json({ success: true, keys: records.map(r => r.key) });
@@ -365,18 +373,29 @@ app.get('/api/data/:username/keys', requireUserAccess, async (req, res) => {
 // User Data: Delta sync
 app.get('/api/data/:username/sync', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const filter = { username: u };
         if (req.query.since) {
             const d = new Date(req.query.since);
             if (!isNaN(d.getTime())) {
-                filter.updatedAt = { $gt: d };
+                const safeTime = new Date(Math.max(0, d.getTime() - 5000));
+                filter.updatedAt = { $gte: safeTime };
             }
         }
-        const records = await UserData.find(filter).lean();
+        const [records, keyDocs] = await Promise.all([
+            UserData.find(filter).lean(),
+            UserData.find({ username: u }).select('key').lean()
+        ]);
         const dataMap = {};
         records.forEach(r => { dataMap[r.key] = r.value; });
-        res.json({ success: true, data: dataMap, count: records.length, serverTime: new Date().toISOString() });
+        res.json({
+            success: true,
+            data: dataMap,
+            allKeys: keyDocs.map(r => r.key),
+            count: records.length,
+            serverTime: new Date().toISOString()
+        });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
     }
@@ -385,6 +404,7 @@ app.get('/api/data/:username/sync', requireUserAccess, async (req, res) => {
 // User Data: Full user data
 app.get('/api/data/:username', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const records = await UserData.find({ username: u }).lean();
         const dataMap = {};
@@ -398,9 +418,10 @@ app.get('/api/data/:username', requireUserAccess, async (req, res) => {
 // User Data: Get specific key
 app.get('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
-        const record = await UserData.findOne({ username: u, key: k });
+        const record = await UserData.findOne({ username: u, key: k }).lean();
         res.json({ success: true, value: record ? record.value : null });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -410,8 +431,10 @@ app.get('/api/data/:username/:key', requireUserAccess, async (req, res) => {
 // User Data: Batch save
 app.post('/api/data/:username/batch', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const items = req.body.items || {};
+        const deletedKeys = Array.isArray(req.body.deletedKeys) ? req.body.deletedKeys : [];
         const now = new Date();
 
         const ops = Object.keys(items).map(k => ({
@@ -421,6 +444,9 @@ app.post('/api/data/:username/batch', requireUserAccess, async (req, res) => {
                 upsert: true
             }
         }));
+        deletedKeys.forEach(dk => {
+            if (dk) ops.push({ deleteOne: { filter: { username: u, key: dk } } });
+        });
 
         if (ops.length > 0) {
             await UserData.bulkWrite(ops);
@@ -435,6 +461,7 @@ app.post('/api/data/:username/batch', requireUserAccess, async (req, res) => {
 // User Data: Save specific key
 app.post('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
         const val = req.body.value !== undefined ? req.body.value : null;
@@ -455,11 +482,12 @@ app.post('/api/data/:username/:key', requireUserAccess, async (req, res) => {
 // User Data: Delete specific key
 app.delete('/api/data/:username/:key', requireUserAccess, async (req, res) => {
     try {
+        if (!isDbConnected) return res.status(503).json({ success: false, dbOffline: true, error: 'Database disconnected' });
         const u = (req.params.username || '').trim().toLowerCase();
         const k = req.params.key;
         await UserData.deleteOne({ username: u, key: k });
         excelSync.scheduleSync(UserData, u);
-        res.json({ success: true });
+        res.json({ success: true, serverTime: new Date().toISOString() });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
     }
@@ -507,17 +535,13 @@ app.all('/api/excel/download', async (req, res) => {
         if (!u) u = 'valam';
 
         let dataMap = {};
-        if (isDbOnline()) {
+        if (isDbConnected) {
             try {
                 const records = await UserData.find({ username: u }).lean();
                 if (records && records.length) {
                     records.forEach(r => { dataMap[r.key] = r.value; });
                 }
             } catch (e) { }
-        }
-
-        if (Object.keys(dataMap).length === 0) {
-            dataMap = getMemoryDataForUser(u) || {};
         }
 
         const fromDate = (req.query.from || (req.body && req.body.from) || '').trim();
