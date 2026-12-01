@@ -93,18 +93,25 @@ function getMongoUri() {
 
 // ── Database Connection with Serverless Caching & Auto-Reconnect ──
 let cachedPromise = null;
+let lastDbError = '';
 
+mongoose.connection.on('connected', () => { lastDbError = ''; });
 mongoose.connection.on('disconnected', () => { cachedPromise = null; });
-mongoose.connection.on('error', () => { cachedPromise = null; });
+mongoose.connection.on('error', (err) => {
+    cachedPromise = null;
+    if (err && err.message) lastDbError = String(err.message).replace(/mongodb(\+srv)?:\/\/[^@\s]+@/gi, 'mongodb$1://***@');
+});
 
 async function connectDB() {
     const state = mongoose.connection.readyState;
     if (state === 1) {
+        lastDbError = '';
         return mongoose.connection;
     }
 
     const MONGO_URI = getMongoUri();
     if (!MONGO_URI) {
+        lastDbError = 'MONGO_URI not set in environment variables';
         return null;
     }
 
@@ -118,9 +125,11 @@ async function connectDB() {
             maxPoolSize: 10
         }).then(m => {
             if (mongoose.connection.readyState !== 1) cachedPromise = null;
+            else lastDbError = '';
             return m;
         }).catch(err => {
             console.warn('[MongoDB Connect Warning]', err.message);
+            lastDbError = String(err.message || 'Connection failed').replace(/mongodb(\+srv)?:\/\/[^@\s]+@/gi, 'mongodb$1://***@');
             cachedPromise = null;
             return null;
         });
@@ -192,6 +201,7 @@ router.get('/health', async (req, res) => {
     res.status(200).json({
         status: 'ok',
         database: dbStatus,
+        dbError: dbStatus === 'connected' ? null : (lastDbError || null),
         configured: isConfigured,
         hasMongoUri: isConfigured,
         isVercel: true,

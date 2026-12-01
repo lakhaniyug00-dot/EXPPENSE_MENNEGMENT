@@ -55,6 +55,8 @@
     let isBackendActive = false;
     let isDbConnected = false;
     let isConfigured = false;
+    let lastDbState = 'unknown';
+    let lastDbError = '';
     let isSyncing = false;
     let initialSyncDone = false;
     let lastSyncTime = null;
@@ -213,6 +215,68 @@
         }, delayMs);
     }
 
+    async function postBatchChunked(u, items, deletedKeys) {
+        const itemKeys = Object.keys(items || {});
+        const delList = Array.isArray(deletedKeys) ? deletedKeys.filter(Boolean) : [];
+        if (!itemKeys.length && !delList.length) return true;
+
+        const chunks = [];
+        let curItems = {};
+        let curCount = 0;
+        let curSize = 0;
+
+        for (const k of itemKeys) {
+            const v = items[k];
+            let estSize = k.length + 16;
+            try { estSize += JSON.stringify(v).length; } catch (e) { estSize += 1024; }
+            if (curCount > 0 && (curCount >= 15 || curSize + estSize > 900000)) {
+                chunks.push({ items: curItems, deletedKeys: [] });
+                curItems = {};
+                curCount = 0;
+                curSize = 0;
+            }
+            curItems[k] = v;
+            curCount++;
+            curSize += estSize;
+        }
+        if (curCount > 0) {
+            chunks.push({ items: curItems, deletedKeys: [] });
+        }
+        for (let i = 0; i < delList.length; i += 25) {
+            const slice = delList.slice(i, i + 25);
+            if (chunks.length && chunks[chunks.length - 1].deletedKeys.length === 0) {
+                chunks[chunks.length - 1].deletedKeys = slice;
+            } else {
+                chunks.push({ items: {}, deletedKeys: slice });
+            }
+        }
+
+        for (const chunk of chunks) {
+            let res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                method: 'POST',
+                headers: getHeaders(),
+                body: JSON.stringify(chunk),
+                cache: 'no-store'
+            }, 15000);
+
+            if (res.status === 401 || res.status === 403) {
+                const refreshed = await refreshAuthToken(u);
+                if (refreshed) {
+                    res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                        method: 'POST',
+                        headers: getHeaders(),
+                        body: JSON.stringify(chunk),
+                        cache: 'no-store'
+                    }, 15000);
+                }
+            }
+            if (!res.ok) return false;
+            const data = await res.json().catch(() => ({}));
+            if (!data || data.success === false) return false;
+        }
+        return true;
+    }
+
     async function flushDirtyOps(u) {
         if (!isBackendActive || !isDbConnected || !u) return false;
         const ops = getDirtyOps(u);
@@ -231,31 +295,16 @@
         });
 
         try {
-            const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
-                method: 'POST',
-                headers: getHeaders(),
-                body: JSON.stringify({ items, deletedKeys }),
-                cache: 'no-store'
-            }, 12000);
-
-            if (res.status === 401 || res.status === 403) {
-                const refreshed = await refreshAuthToken(u);
-                if (refreshed) return flushDirtyOps(u);
-                return false;
-            }
-
-            if (res.ok) {
-                const data = await res.json().catch(() => ({}));
-                if (data && data.success !== false) {
-                    const known = getKnownCloudKeys(u);
-                    Object.keys(sentSeqs).forEach(k => {
-                        clearDirtyOpIfSeq(u, k, sentSeqs[k]);
-                        if (ops[k] && ops[k].op === 'del') known.delete(k);
-                        else known.add(k);
-                    });
-                    saveKnownCloudKeys(u, known);
-                    return true;
-                }
+            const ok = await postBatchChunked(u, items, deletedKeys);
+            if (ok) {
+                const known = getKnownCloudKeys(u);
+                Object.keys(sentSeqs).forEach(k => {
+                    clearDirtyOpIfSeq(u, k, sentSeqs[k]);
+                    if (ops[k] && ops[k].op === 'del') known.delete(k);
+                    else known.add(k);
+                });
+                saveKnownCloudKeys(u, known);
+                return true;
             }
         } catch (e) { }
         scheduleDirtyFlush(3000);
@@ -479,11 +528,12 @@
                 b.style.fontSize = '13.5px';
                 b.style.fontWeight = '600';
                 b.style.cursor = 'pointer';
-                b.title = (customText && customText.includes('MONGO_URI'))
-                    ? 'Click for Cloud Database setup instructions'
-                    : (isVercelHost ? 'Click to download Excel spreadsheet (.xlsx)' : 'Click to open Excel / folder (C:\\Expense_Data)');
+                const isCloudDiag = customText && (customText.includes('MONGO_URI') || customText.includes('DB Error') || customText.includes('Connecting Cloud'));
+                b.title = isCloudDiag
+                    ? 'Click for Cloud Database status & setup'
+                    : (isVercelHost ? 'Click to download Excel spreadsheet (.xlsx) or check Cloud Sync' : 'Click to open Excel / folder (C:\\Expense_Data)');
                 b.onclick = () => {
-                    if (customText && customText.includes('MONGO_URI')) {
+                    if (isCloudDiag) {
                         openCloudDbSetupModal();
                     } else if (window.AppAPI) {
                         AppAPI.handleExcelClick();
@@ -664,9 +714,63 @@
         forceSync: async function () {
             showNotificationToast('🔄 Syncing with cloud...');
             this.updateStatusBadge('syncing', 'Syncing...');
-            await this.syncUserDataFromBackend();
-            this.updateStatusBadge('synced', 'Cloud Synced');
-            showNotificationToast('✅ Cloud sync complete!');
+            const ok = await this._probeAndConnect();
+            if (ok) {
+                this.updateStatusBadge('synced', 'Cloud Synced');
+                showNotificationToast('✅ Cloud sync complete!');
+            } else {
+                showNotificationToast('⚠️ Cloud DB not connected yet. Check Cloud status.', true);
+            }
+            return ok;
+        },
+
+        pushAllLocalToCloud: async function () {
+            const u = getActiveUser();
+            if (!u) return false;
+            if (!isBackendActive || !isDbConnected) {
+                const connected = await this._probeAndConnect();
+                if (!connected) {
+                    showNotificationToast('⚠️ Cloud DB not connected yet!', true);
+                    openCloudDbSetupModal();
+                    return false;
+                }
+            }
+
+            showNotificationToast('⬆️ Uploading all local data to Cloud...');
+            this.updateStatusBadge('syncing', 'Uploading...');
+
+            const prefix = `u:${u}:`;
+            const items = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const lk = localStorage.key(i);
+                if (!lk) continue;
+                let bareKey = null;
+                if (lk.startsWith(prefix)) bareKey = lk.slice(prefix.length);
+                else if (u === 'valam' && isSyncableDataKey(lk)) bareKey = lk;
+                if (!bareKey || !isSyncableDataKey(bareKey)) continue;
+                if (lk.startsWith(prefix) || !(bareKey in items)) {
+                    const raw = localStorage.getItem(lk);
+                    if (raw === null || raw === undefined) continue;
+                    try { items[bareKey] = JSON.parse(raw); } catch (e) { items[bareKey] = raw; }
+                }
+            }
+
+            const ok = await postBatchChunked(u, items, []);
+            if (ok) {
+                const known = getKnownCloudKeys(u);
+                Object.keys(items).forEach(k => {
+                    known.add(k);
+                    clearDirtyOpIfSeq(u, k);
+                });
+                saveKnownCloudKeys(u, known);
+                await this.syncUserDataFromBackend();
+                this.updateStatusBadge('synced', 'Cloud Synced');
+                showNotificationToast('✅ Uploaded ' + Object.keys(items).length + ' records to Cloud!');
+                return true;
+            }
+            this.updateStatusBadge('offline', '⚠️ Upload Failed');
+            showNotificationToast('❌ Cloud upload failed. Check connection.', true);
+            return false;
         },
 
         // Legacy compatibility
@@ -1137,7 +1241,7 @@
                 let res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '?_t=' + Date.now(), {
                     headers: getHeaders(),
                     cache: 'no-store'
-                }, 12000);
+                }, 20000);
 
                 if (res.status === 401 || res.status === 403) {
                     const refreshed = await refreshAuthToken(u);
@@ -1145,7 +1249,7 @@
                         res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '?_t=' + Date.now(), {
                             headers: getHeaders(),
                             cache: 'no-store'
-                        }, 12000);
+                        }, 20000);
                     }
                 }
 
@@ -1157,6 +1261,7 @@
                 const remoteData = data.data;
                 const dirtyOps = getDirtyOps(u);
                 const knownKeys = getKnownCloudKeys(u);
+                const isFirstCloudSyncForDevice = knownKeys.size === 0;
                 const payloadToPush = {};
                 const deletedKeysToPush = [];
                 const changedKeys = [];
@@ -1215,14 +1320,20 @@
                             payloadToPush[k] = finalVal;
                         }
                     } else {
-                        // Cloud is authoritative for clean local keys (adopts new, edited, and deleted items cleanly!)
-                        const finalVal = hasDirtyTombstones ? this.smartMergeValue(k, null, rVal) : rVal;
-                        setLocalKey(k, finalVal);
-                        if (hasDirtyTombstones) {
-                            const strFinal = typeof finalVal === 'object' ? JSON.stringify(finalVal) : String(finalVal);
-                            const strR = typeof rVal === 'object' ? JSON.stringify(rVal) : String(rVal);
-                            if (strFinal !== strR) payloadToPush[k] = finalVal;
+                        // On first-ever cloud sync on a device that already has pre-cloud local data,
+                        // non-destructively preserve local-only items (remote still wins for matching IDs/keys).
+                        let finalVal = hasDirtyTombstones ? this.smartMergeValue(k, null, rVal) : rVal;
+                        if (isFirstCloudSyncForDevice) {
+                            const localRaw = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
+                            if (localRaw !== null && localRaw !== undefined) {
+                                // Swap order so REMOTE wins on conflict, while local-only items/rows are preserved!
+                                finalVal = this.smartMergeValue(k, rVal, localRaw);
+                            }
                         }
+                        setLocalKey(k, finalVal);
+                        const strFinal = (finalVal !== null && typeof finalVal === 'object') ? JSON.stringify(finalVal) : String(finalVal);
+                        const strR = (rVal !== null && typeof rVal === 'object') ? JSON.stringify(rVal) : String(rVal);
+                        if (strFinal !== strR) payloadToPush[k] = finalVal;
                     }
                 });
 
@@ -1282,16 +1393,10 @@
                     payloadToPush[bareKey] = parsed;
                 });
 
-                // 3. Push only genuinely new/dirty merged changes
+                // 3. Push only genuinely new/dirty merged changes (chunked to stay well under Vercel 4.5MB limit)
                 if (Object.keys(payloadToPush).length > 0 || deletedKeysToPush.length > 0) {
-                    const batchRes = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
-                        method: 'POST',
-                        headers: getHeaders(),
-                        body: JSON.stringify({ items: payloadToPush, deletedKeys: deletedKeysToPush }),
-                        cache: 'no-store'
-                    }, 12000).catch(() => null);
-
-                    if (batchRes && batchRes.ok) {
+                    const batchOk = await postBatchChunked(u, payloadToPush, deletedKeysToPush);
+                    if (batchOk) {
                         Object.keys(payloadToPush).forEach(k => {
                             if (dirtyOps[k]) clearDirtyOpIfSeq(u, k, dirtyOps[k].seq);
                         });
@@ -1373,6 +1478,8 @@
                 isBackendActive = true;
                 isConfigured = Boolean(healthData.configured);
                 const dbState = healthData.database;
+                lastDbState = dbState || 'unknown';
+                lastDbError = healthData.dbError || '';
                 isDbConnected = dbState === 'connected' || dbState === 'fallback_cloud_ready';
 
                 if (dbState === 'not_configured') {
@@ -1380,20 +1487,22 @@
                     return false;
                 }
 
-                this.updateStatusBadge(isDbConnected ? 'synced' : 'offline', isDbConnected ? null : 'Connecting Cloud...');
-
-                if (isDbConnected) {
-                    if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
-                    await this.syncUserDataFromBackend();
-                    this.startPeriodicSync();
-                    return true;
-                } else {
+                if (!isDbConnected) {
+                    this.updateStatusBadge('offline', lastDbError ? '⚠️ DB Error (Click)' : 'Connecting Cloud...');
                     this._scheduleReconnect();
                     return false;
                 }
+
+                this.updateStatusBadge('synced');
+                if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+                await this.syncUserDataFromBackend();
+                this.startPeriodicSync();
+                return true;
             } else {
                 isBackendActive = false;
                 isDbConnected = false;
+                lastDbState = 'offline';
+                lastDbError = 'Backend server unreachable';
                 this.updateStatusBadge('offline', 'Offline (Local Only)');
                 this._scheduleReconnect();
                 return false;
@@ -2130,7 +2239,7 @@
         return true;
     }
 
-    function openCloudDbSetupModal() {
+    async function openCloudDbSetupModal() {
         let overlay = document.getElementById('cloud-db-setup-overlay');
         if (!overlay) {
             overlay = document.createElement('div');
@@ -2138,22 +2247,69 @@
             overlay.style.cssText = 'position:fixed; inset:0; background:rgba(15, 23, 42, 0.65); backdrop-filter:blur(4px); z-index:100001; display:flex; align-items:center; justify-content:center; padding:16px;';
             document.body.appendChild(overlay);
         }
+
+        const u = getActiveUser();
+        const prefix = `u:${u}:`;
+        const localKeysSet = new Set();
+        for (let i = 0; i < localStorage.length; i++) {
+            const lk = localStorage.key(i);
+            if (!lk) continue;
+            if (lk.startsWith(prefix)) {
+                const b = lk.slice(prefix.length);
+                if (isSyncableDataKey(b)) localKeysSet.add(b);
+            } else if (u === 'valam' && isSyncableDataKey(lk)) {
+                localKeysSet.add(lk);
+            }
+        }
+
+        let cloudKeysCount = '—';
+        if (isBackendActive && isDbConnected) {
+            try {
+                const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/keys?_t=' + Date.now(), { headers: getHeaders(), cache: 'no-store' }, 6000);
+                if (res.ok) {
+                    const j = await res.json();
+                    if (j && j.success && Array.isArray(j.keys)) cloudKeysCount = String(j.keys.length);
+                }
+            } catch (e) { }
+        }
+
+        const statusColor = isDbConnected ? '#15803d' : '#b45309';
+        const statusBg = isDbConnected ? '#f0fdf4' : '#fffbeb';
+        const statusBorder = isDbConnected ? '#86efac' : '#fcd34d';
+        const statusTitle = isDbConnected
+            ? '✅ Cloud DB Connected (MongoDB)'
+            : (lastDbState === 'not_configured' ? '⚠️ No Cloud DB (MONGO_URI Missing)' : '❌ Cloud DB Error / Disconnected');
+
         overlay.innerHTML = `
-            <div style="background:#FFFDF5; border:2px solid #d97706; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:480px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif; color:#1e293b;">
-                <button id="cdb-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:22px; cursor:pointer; color:#92400e;">✕</button>
-                <div style="font-size:20px; font-weight:800; color:#92400e; margin-bottom:6px;">☁️ Cloud Database Connect કરો</div>
-                <div style="font-size:13px; color:#57534e; margin-bottom:14px; line-height:1.5;">
-                    અત્યારે Vercel પર <strong>MongoDB Database</strong> જોડાયેલ નથી, એટલે દરેક ડિવાઇસમાં ફક્ત તેનો પોતાનો જ ડેટા દેખાય છે. બધા ડિવાઇસમાં સરખો ડેટા લાવવા નીચેના 4 પગલાં કરો:
+            <div style="background:#FFFDF5; border:2px solid ${statusBorder}; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:490px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif; color:#1e293b;">
+                <button id="cdb-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:22px; cursor:pointer; color:${statusColor};">✕</button>
+                <div style="font-size:20px; font-weight:800; color:${statusColor}; margin-bottom:10px;">☁️ Cloud Sync &amp; Database</div>
+
+                <div style="background:${statusBg}; border:1.5px solid ${statusBorder}; border-radius:12px; padding:12px 14px; margin-bottom:12px; font-size:13px; line-height:1.55;">
+                    <div><strong>Status:</strong> ${escapeHtml(statusTitle)}</div>
+                    <div><strong>Account:</strong> ${escapeHtml(capitalize(u))}</div>
+                    <div><strong>This Device Records:</strong> ${localKeysSet.size} &nbsp;|&nbsp; <strong>Cloud DB Records:</strong> ${cloudKeysCount}</div>
+                    ${(!isDbConnected && lastDbError) ? `<div style="color:#b91c1c;margin-top:6px;word-break:break-word;"><strong>Error:</strong> ${escapeHtml(lastDbError)}</div>` : ''}
                 </div>
-                <ol style="margin:0 0 16px 18px; padding:0; font-size:13px; line-height:1.65; color:#334155;">
-                    <li><strong>MongoDB Atlas</strong> (<code>mongodb.com/atlas</code>) પર Free Cluster બનાવો અને <strong>Network Access → Allow Access from Anywhere (<code>0.0.0.0/0</code>)</strong> ચાલુ કરો.</li>
-                    <li><strong>Connect → Drivers</strong> માંથી Connection String (<code>mongodb+srv://...</code>) કોપી કરો.</li>
-                    <li><strong>Vercel Dashboard → આ પ્રોજેક્ટ → Settings → Environment Variables</strong> માં Key = <code>MONGO_URI</code> અને Value = તમારી String મૂકી Save કરો.</li>
-                    <li>Vercel માં <strong>Deployments → Redeploy</strong> કરો. (ત્યારબાદ બધાં ફોન/PC પર તરત sync ચાલુ થઈ જશે.)</li>
+
+                ${!isDbConnected ? `
+                <ol style="margin:0 0 14px 18px; padding:0; font-size:12.5px; line-height:1.6; color:#334155;">
+                    <li><strong>MongoDB Atlas:</strong> Network Access માં <code>0.0.0.0/0</code> Allow કરો અને સાચો Password વાપરો.</li>
+                    <li><strong>Vercel:</strong> Settings → Environment Variables માં <code>MONGO_URI</code> સેવ કરી <strong>Deployments → Redeploy</strong> કરો.</li>
                 </ol>
-                <div style="display:flex; gap:10px;">
-                    <button id="cdb-excel-btn" type="button" style="flex:1; background:#16a34a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">📊 Open Excel Hub</button>
-                    <button id="cdb-ok-btn" type="button" style="flex:1; background:#0f172a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">OK</button>
+                ` : `
+                <div style="font-size:12.5px; color:#475569; margin-bottom:12px; line-height:1.5;">
+                    જો આ ડિવાઇસ પરનો જૂનો કે નવો ડેટા બીજા ડિવાઇસ પર ન દેખાતો હોય, તો અહીંથી <strong>Upload</strong> દબાવો (અને બીજા ડિવાઇસ પર પેજ Refresh કરો).
+                </div>
+                `}
+
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                    <button id="cdb-push-btn" type="button" style="background:#2563eb; color:#fff; border:none; border-radius:10px; padding:11px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">⬆️ Upload All This Device Data to Cloud</button>
+                    <button id="cdb-pull-btn" type="button" style="background:#0f766e; color:#fff; border:none; border-radius:10px; padding:11px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">⬇️ Refresh / Sync From Cloud Now</button>
+                    <div style="display:flex; gap:8px;">
+                        <button id="cdb-excel-btn" type="button" style="flex:1; background:#16a34a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13px; font-weight:700; cursor:pointer;">📊 Excel Hub</button>
+                        <button id="cdb-ok-btn" type="button" style="flex:1; background:#0f172a; color:#fff; border:none; border-radius:10px; padding:10px 14px; font-size:13px; font-weight:700; cursor:pointer;">Close</button>
+                    </div>
                 </div>
             </div>
         `;
@@ -2162,6 +2318,14 @@
         document.getElementById('cdb-close-btn')?.addEventListener('click', close);
         document.getElementById('cdb-ok-btn')?.addEventListener('click', close);
         document.getElementById('cdb-excel-btn')?.addEventListener('click', () => { close(); openExcelHubModal(); });
+        document.getElementById('cdb-push-btn')?.addEventListener('click', async () => {
+            close();
+            await AppAPI.pushAllLocalToCloud();
+        });
+        document.getElementById('cdb-pull-btn')?.addEventListener('click', async () => {
+            close();
+            await AppAPI.forceSync();
+        });
         overlay.onclick = (e) => { if (e.target === overlay) close(); };
     }
 
@@ -2220,6 +2384,9 @@
                 <div style="display:flex; flex-direction:column; gap:10px;">
                     <button id="excel-btn-download" type="button" style="background:#16a34a; color:#fff; border:none; border-radius:12px; padding:12px 16px; font-size:14.5px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 4px 12px rgba(22,163,74,0.25); transition:all 0.15s ease;">
                         📥 Download Excel File (.xlsx)
+                    </button>
+                    <button id="excel-btn-cloudsync" type="button" style="background:#eff6ff; color:#1d4ed8; border:1.5px solid #93c5fd; border-radius:12px; padding:10px 16px; font-size:13.5px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;">
+                        ☁️ Cloud Sync Status &amp; Upload Device Data
                     </button>
 
                     ${!isVercelHost ? `
@@ -2282,6 +2449,11 @@
             const filter = getFilterDates();
             closeExcelModal();
             await AppAPI.downloadExcel(null, filter);
+        });
+
+        document.getElementById('excel-btn-cloudsync')?.addEventListener('click', () => {
+            closeExcelModal();
+            openCloudDbSetupModal();
         });
 
         document.getElementById('excel-btn-folder')?.addEventListener('click', async () => {
