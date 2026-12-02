@@ -27,9 +27,8 @@
             --rust-bg: #FDF0EB;
             --gold: #A0701A;
             --gold-bg: #FDF5E6;
-            --carry: #5B4FA8;
-            --carry-bg: #ECEAF8;
-            --carry-border: #C4BFEA;
+            --carry: #3F51B5;
+            --carry-bg: #E8EAF6;
         }
 
         * {
@@ -166,62 +165,6 @@
             padding: 20px;
             width: 100%;
             flex: 1;
-        }
-
-        .carry-banner {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: var(--carry-bg);
-            border: 1px solid var(--carry-border);
-            border-radius: 10px;
-            padding: 9px 14px;
-            margin-bottom: 16px;
-            cursor: pointer;
-            transition: filter 0.15s ease;
-        }
-
-        .carry-banner:hover {
-            filter: brightness(0.98);
-        }
-
-        .carry-banner.carry-neg {
-            background: #FDE8E8;
-            border-color: #EAB4B4;
-        }
-
-        .carry-banner .carry-left {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .carry-banner .carry-label {
-            color: var(--carry);
-            font-size: 14px;
-            font-weight: 700;
-        }
-
-        .carry-banner .carry-date-pill {
-            font-size: 11.5px;
-            font-weight: 600;
-            color: var(--carry);
-            background: rgba(255, 255, 255, 0.55);
-            padding: 2px 8px;
-            border-radius: 10px;
-        }
-
-        .carry-banner .carry-amount {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 14.5px;
-            font-weight: 700;
-            color: var(--carry);
-        }
-
-        .carry-banner.carry-neg .carry-label,
-        .carry-banner.carry-neg .carry-date-pill,
-        .carry-banner.carry-neg .carry-amount {
-            color: #B42318;
         }
 
         .section-hdr {
@@ -994,14 +937,6 @@
     </div>
 
     <main class="container">
-        <div class="carry-banner no-print" id="pagarBalanceBanner" style="display:none;" onclick="window.location.href='/dilyex'" title="Rojmel Balance — click to open Rojmel">
-            <div class="carry-left">
-                <span class="carry-label">Balance</span>
-                <span class="carry-date-pill" id="pagarBalanceDate">📅 —</span>
-            </div>
-            <div class="carry-amount" id="pagarBalanceAmount">₹0</div>
-        </div>
-
         <!-- VIEW 1: SET OPRATER PAGAR -->
         <section id="viewRates">
             <div class="section-hdr">
@@ -1809,35 +1744,10 @@
             };
         }
 
-        const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'];
-        function formatRojmelShortDate(dateStr) {
-            if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || '—';
-            const [y, m, d] = dateStr.split('-').map(Number);
-            const mon = SHORT_MONTHS[m - 1] || '';
-            return `${d} ${mon} ${y}`;
-        }
-
-        function renderPagarBalanceBanner(summary) {
-            const banner = document.getElementById('pagarBalanceBanner');
-            const dateEl = document.getElementById('pagarBalanceDate');
-            const amtEl = document.getElementById('pagarBalanceAmount');
-            if (!banner || !dateEl || !amtEl) return;
-            if (!summary || !summary.hasData || !summary.lastDateStr) {
-                banner.style.display = 'none';
-                return;
-            }
-            const isNeg = summary.amount < 0;
-            banner.classList.toggle('carry-neg', isNeg);
-            dateEl.textContent = '📅 ' + formatRojmelShortDate(summary.lastDateStr);
-            amtEl.textContent = (isNeg ? '−' : '') + rupee(summary.amount);
-            banner.style.display = 'flex';
-        }
-
         async function buildKhataSnapshot() {
             const upadByWorker = new Map();
             const seenByWorker = new Map();
             const masterByName = new Map();
-            const rojmelDays = [];
 
             // 1. Parse master entries ONCE
             try {
@@ -1873,16 +1783,7 @@
                     const dateStr = dayKeys[idx].replace('khata:day:', '');
                     try {
                         const dayObj = JSON.parse(raw);
-                        const incArr = dayObj.income || [];
-                        const expArr = dayObj.expense || [];
-
-                        if (incArr.length > 0 || expArr.length > 0) {
-                            const inc = incArr.reduce((s, e) => s + Number(e.amount || 0), 0);
-                            const exp = expArr.reduce((s, e) => s + Number(e.amount || 0), 0);
-                            rojmelDays.push({ dateStr, net: inc - exp });
-                        }
-
-                        expArr.forEach(item => {
+                        (dayObj.expense || []).forEach(item => {
                             const nameLower = (item.name || '').trim().toLowerCase();
                             if (!nameLower) return;
                             const numAmt = Number(item.amount || item.javak || 0);
@@ -1904,35 +1805,7 @@
                 }
             } catch (e) { console.error('buildKhataSnapshot error', e); }
 
-            // 3. Compute cumulative Rojmel Balance banner (matching active accounting year if configured)
-            let yearStart = '';
-            try {
-                const yRaw = await storageGet('khata:active_year_info');
-                if (yRaw) {
-                    const yi = JSON.parse(yRaw);
-                    if (yi && yi.startDate) yearStart = yi.startDate;
-                }
-            } catch (e) { }
-
-            let filteredDays = yearStart ? rojmelDays.filter(d => d.dateStr >= yearStart) : rojmelDays;
-            if (!filteredDays.length && rojmelDays.length) filteredDays = rojmelDays;
-
-            let cumulativeNet = 0;
-            let lastDateStr = '';
-            filteredDays.forEach(d => {
-                cumulativeNet += d.net;
-                if (d.dateStr > lastDateStr) lastDateStr = d.dateStr;
-            });
-
-            return {
-                upadByWorker,
-                masterByName,
-                rojmelBalance: {
-                    hasData: filteredDays.length > 0 && !!lastDateStr,
-                    amount: cumulativeNet,
-                    lastDateStr
-                }
-            };
+            return { upadByWorker, masterByName };
         }
 
         async function fetchWorkerUpadFromKhata(workerName, snapshot = null) {
@@ -1980,8 +1853,6 @@
                     opKhataWorkers = opWorkers;
                     fixKhataWorkers = fixWorkers;
                     pasarvoKhataWorkers = pasarvoWorkers || [];
-
-                    renderPagarBalanceBanner(snapshot.rojmelBalance);
 
                     const fixWorkerSet = new Set(fixWorkers.map(w => w.toLowerCase()));
                     const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
