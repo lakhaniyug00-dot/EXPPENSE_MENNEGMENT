@@ -1390,6 +1390,10 @@
                         style="display:block;font-size:11px;font-weight:700;color:var(--ink-soft);margin-bottom:4px;text-transform:uppercase;">5.
                         Amount / Fix Monthly Salary (Optional)</label>
                     <input type="number" id="expAmount" class="form-input" placeholder="0">
+                    <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                        <label for="expPagarDate" style="font-size:11px;font-weight:700;color:var(--ink-soft);white-space:nowrap;">📅 Effective From:</label>
+                        <input type="date" id="expPagarDate" class="form-input" style="padding:6px 8px;font-size:12.5px;" title="નવો પગાર આ તારીખથી લાગુ પડશે (જૂની તારીખોમાં જૂનો પગાર રહેશે)">
+                    </div>
                 </div>
                 <div>
                     <label
@@ -1554,26 +1558,92 @@
         }
         async function saveAccounts() { await storageSet('khata:accounts', JSON.stringify(accounts)); }
 
-        async function getActiveDateRange() {
-            // Default to showing all entries so no transactions ever vanish
-            const filterEnabled = localStorage.getItem('khata:year_filter_enabled') === 'true';
-            if (!filterEnabled) {
-                return null;
+        function _getYearCreatedMs(y) {
+            if (!y) return 0;
+            if (y.createdAt) {
+                const t = Date.parse(y.createdAt);
+                if (!isNaN(t)) return t;
             }
+            if (y.id && typeof y.id === 'string' && y.id.includes('_')) {
+                const suffix = y.id.split('_').pop();
+                const t = parseInt(suffix, 36);
+                if (!isNaN(t) && t > 1000000000000) return t;
+            }
+            if (y.updatedAt) {
+                const t = Date.parse(y.updatedAt);
+                if (!isNaN(t)) return t;
+            }
+            return 0;
+        }
+
+        async function getYearsRecordsList() {
+            let list = [];
+            try {
+                const raw = await storageGet('khata:years_records_list') || localStorage.getItem('khata:years_records_list');
+                if (raw) list = JSON.parse(raw);
+            } catch (e) { }
+            if (!Array.isArray(list)) list = [];
+            return list;
+        }
+
+        async function getActiveYearInfo() {
             try {
                 const raw = await storageGet('khata:active_year_info') || localStorage.getItem('khata:active_year_info');
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    if (parsed && parsed.startDate && parsed.endDate) return { start: parsed.startDate, end: parsed.endDate };
+                    if (parsed && parsed.id) return parsed;
                 }
             } catch (e) { }
             if (activeAccountingYear && /^\d{4}$/.test(activeAccountingYear)) {
-                return { start: `${activeAccountingYear}-01-01`, end: `${activeAccountingYear}-12-31` };
+                return { id: activeAccountingYear, title: `Year ${activeAccountingYear}`, startDate: `${activeAccountingYear}-01-01`, endDate: `${activeAccountingYear}-12-31` };
             }
             return null;
         }
 
-        async function loadManualEntries(accId, accName, cachedRange = undefined) {
+        function itemBelongsToYear(item, dateStr, yearInfo, yearsList) {
+            const activeId = yearInfo && yearInfo.id ? String(yearInfo.id) : '';
+            const dStr = (item && item.date) ? item.date : (dateStr || '');
+
+            if (item && item.yearId) {
+                return activeId ? (String(item.yearId) === activeId) : false;
+            }
+            if (!yearInfo) return true;
+            const sDate = yearInfo.startDate || '';
+            const eDate = yearInfo.endDate || '';
+            if (dStr && sDate && dStr < sDate) return false;
+            if (dStr && eDate && dStr > eDate) return false;
+
+            const list = Array.isArray(yearsList) ? yearsList : [];
+            if (list.length > 1) {
+                const matching = list.filter(y => {
+                    if (!y) return false;
+                    if (!dStr) return true;
+                    return (!y.startDate || dStr >= y.startDate) && (!y.endDate || dStr <= y.endDate);
+                });
+                if (matching.length > 1) {
+                    matching.sort((a, b) => (_getYearCreatedMs(a) - _getYearCreatedMs(b)) || String(a.startDate || '').localeCompare(String(b.startDate || '')));
+                    return String(matching[0].id) === activeId;
+                }
+                if (matching.length === 1) {
+                    return String(matching[0].id) === activeId;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        async function getActiveDateRange() {
+            const [info, yearsList] = await Promise.all([getActiveYearInfo(), getYearsRecordsList()]);
+            if (info && info.startDate && info.endDate) {
+                return { start: info.startDate, end: info.endDate, info, yearsList };
+            }
+            if (info) {
+                return { start: '', end: '', info, yearsList };
+            }
+            return null;
+        }
+
+        async function loadAllRawManualEntries(accId, accName) {
             let entries = [];
             try { const v = await storageGet('khata:acc:' + accId); if (v) entries = entries.concat(JSON.parse(v) || []); } catch (e) { }
             if (accName) {
@@ -1592,9 +1662,14 @@
                     } catch (e) { }
                 }
             }
+            return entries;
+        }
+
+        async function loadManualEntries(accId, accName, cachedRange = undefined) {
+            let entries = await loadAllRawManualEntries(accId, accName);
             const range = cachedRange !== undefined ? cachedRange : await getActiveDateRange();
             if (range) {
-                entries = entries.filter(e => !e.date || (e.date >= range.start && e.date <= range.end));
+                entries = entries.filter(e => itemBelongsToYear(e, e.date || '', range.info, range.yearsList));
             }
             return entries;
         }
@@ -1602,19 +1677,24 @@
 
         async function getDailyEntries(accountName, cachedDayMap = null, cachedRange = undefined) {
             const range = cachedRange !== undefined ? cachedRange : await getActiveDateRange();
+            const yInfo = range ? range.info : null;
+            const yList = range ? range.yearsList : null;
             const target = (accountName || '').trim().toLowerCase();
             let entries = [];
 
             if (cachedDayMap) {
                 cachedDayMap.forEach((p, key) => {
                     const dateStr = key.replace('khata:day:', '');
-                    if (range && (dateStr < range.start || dateStr > range.end)) return;
+                    if (range && range.start && dateStr < range.start) return;
+                    if (range && range.end && dateStr > range.end) return;
                     (p.income || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (nm === target)
                             entries.push({ id: e.id, date: dateStr, aavak: e.amount || 0, javak: 0, note: e.note || '', category: e.category || '', master: e.master || '', fixedLabel: e.fixedLabel || '', pagarAmount: e.pagarAmount || '', _source: 'daily' });
                     });
                     (p.expense || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (nm === target)
                             entries.push({ id: e.id, date: dateStr, aavak: 0, javak: e.amount || 0, note: e.note || '', category: e.category || '', master: e.master || '', fixedLabel: e.fixedLabel || '', pagarAmount: e.pagarAmount || '', _source: 'daily' });
@@ -1628,16 +1708,19 @@
             for (const key of dayKeys) {
                 try {
                     const dateStr = key.replace('khata:day:', '');
-                    if (range && (dateStr < range.start || dateStr > range.end)) continue;
+                    if (range && range.start && dateStr < range.start) continue;
+                    if (range && range.end && dateStr > range.end) continue;
                     const v = await storageGet(key);
                     if (!v) continue;
                     const p = JSON.parse(v);
                     (p.income || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (nm === target)
                             entries.push({ id: e.id, date: dateStr, aavak: e.amount || 0, javak: 0, note: e.note || '', category: e.category || '', master: e.master || '', fixedLabel: e.fixedLabel || '', pagarAmount: e.pagarAmount || '', _source: 'daily' });
                     });
                     (p.expense || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (nm === target)
                             entries.push({ id: e.id, date: dateStr, aavak: 0, javak: e.amount || 0, note: e.note || '', category: e.category || '', master: e.master || '', fixedLabel: e.fixedLabel || '', pagarAmount: e.pagarAmount || '', _source: 'daily' });
@@ -1664,7 +1747,7 @@
             return { aavak, javak, net: aavak - javak };
         }
 
-        async function getAllKhataNames(cachedDayMap = null) {
+        async function getAllKhataNames(cachedDayMap = null, cachedRange = null) {
             const seen = new Map();
             accounts.forEach(a => { if (a && a.name) seen.set(a.name.trim().toLowerCase(), { name: a.name.trim(), id: a.id }); });
 
@@ -1676,21 +1759,47 @@
                 }
             });
 
+            const range = cachedRange || await getActiveDateRange();
+            const yInfo = range ? range.info : null;
+            const yList = range ? range.yearsList : null;
+
             if (cachedDayMap) {
-                cachedDayMap.forEach(p => {
-                    (p.income || []).forEach(e => { const n = (e.name || '').trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() }); });
-                    (p.expense || []).forEach(e => { const n = (e.name || '').trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() }); });
+                cachedDayMap.forEach((p, key) => {
+                    const dateStr = key.replace('khata:day:', '');
+                    if (range && range.start && dateStr < range.start) return;
+                    if (range && range.end && dateStr > range.end) return;
+                    (p.income || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                        const n = (e.name || '').trim();
+                        if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() });
+                    });
+                    (p.expense || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                        const n = (e.name || '').trim();
+                        if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() });
+                    });
                 });
             } else {
                 const keys = await storageList();
                 const dayKeys = keys.filter(k => k && k.startsWith('khata:day:'));
                 for (const key of dayKeys) {
                     try {
+                        const dateStr = key.replace('khata:day:', '');
+                        if (range && range.start && dateStr < range.start) continue;
+                        if (range && range.end && dateStr > range.end) continue;
                         const v = await storageGet(key);
                         if (!v) continue;
                         const p = JSON.parse(v);
-                        (p.income || []).forEach(e => { const n = (e.name || '').trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() }); });
-                        (p.expense || []).forEach(e => { const n = (e.name || '').trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() }); });
+                        (p.income || []).forEach(e => {
+                            if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                            const n = (e.name || '').trim();
+                            if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() });
+                        });
+                        (p.expense || []).forEach(e => {
+                            if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                            const n = (e.name || '').trim();
+                            if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, id: 'auto:' + n.toLowerCase() });
+                        });
                     } catch (e) { }
                 }
             }
@@ -1763,8 +1872,12 @@
 
                 dayMap.forEach((p, key) => {
                     const dateStr = key.replace('khata:day:', '');
-                    if (range && (dateStr < range.start || dateStr > range.end)) return;
+                    if (range && range.start && dateStr < range.start) return;
+                    if (range && range.end && dateStr > range.end) return;
+                    const yInfo = range ? range.info : null;
+                    const yList = range ? range.yearsList : null;
                     (p.income || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (!nm) return;
                         let tot = dailyTotalsByName.get(nm);
@@ -1772,6 +1885,7 @@
                         tot.aavak += Number(e.amount || 0);
                     });
                     (p.expense || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
                         const nm = (e.name || '').trim().toLowerCase();
                         if (!nm) return;
                         let tot = dailyTotalsByName.get(nm);
@@ -1780,7 +1894,7 @@
                     });
                 });
 
-                const allAccounts = await getAllKhataNames(dayMap);
+                const allAccounts = await getAllKhataNames(dayMap, range);
                 if (!allAccounts.length) {
                     if (!grid.children.length || grid.children[0].classList.contains('loading-placeholder')) {
                         grid.innerHTML = '<div style="text-align:center;color:var(--ink-faint);padding:50px;font-style:italic">No entries yet in Rojmel.<br>Add income or expense entries first.</div>';
@@ -1967,7 +2081,7 @@
                         await storageSet(dailyKey, JSON.stringify(dayData));
                     }
                 } catch (e) { }
-                let entries = await loadManualEntries(currentAccount.id, currentAccount.name);
+                let entries = await loadAllRawManualEntries(currentAccount.id, currentAccount.name);
                 if (entries.some(e => e.id === id)) {
                     entries = entries.filter(e => e.id !== id);
                     await saveManualEntries(currentAccount.id, entries);
@@ -2157,13 +2271,19 @@
                 return byName.get(key);
             }
 
+            const yInfo = range ? range.info : null;
+            const yList = range ? range.yearsList : null;
+
             for (const key of dayKeys) {
                 try {
                     const dateStr = key.replace('khata:day:', '');
+                    if (range && range.start && dateStr < range.start) continue;
+                    if (range && range.end && dateStr > range.end) continue;
                     const v = await storageGet(key); if (!v) continue;
                     const p = JSON.parse(v);
                     (p.income || []).forEach(e => {
                         const entryDate = e.date || dateStr;
+                        if (range && !itemBelongsToYear(e, entryDate, yInfo, yList)) return;
                         if (fromVal && entryDate < fromVal) return;
                         if (toVal && entryDate > toVal) return;
                         const rec = getRecord(e.name, e.category); if (!rec) return;
@@ -2172,6 +2292,7 @@
                     });
                     (p.expense || []).forEach(e => {
                         const entryDate = e.date || dateStr;
+                        if (range && !itemBelongsToYear(e, entryDate, yInfo, yList)) return;
                         if (fromVal && entryDate < fromVal) return;
                         if (toVal && entryDate > toVal) return;
                         const rec = getRecord(e.name, e.category); if (!rec) return;
@@ -2212,6 +2333,7 @@
                         }
                     }
                     entries.forEach(e => {
+                        if (range && !itemBelongsToYear(e, e.date || '', yInfo, yList)) return;
                         const entryDate = e.date || '9999-12-31';
                         if (fromVal && entryDate < fromVal) return;
                         if (toVal && entryDate > toVal) return;
@@ -2478,10 +2600,11 @@
             } catch (e) { }
         }
 
-        async function cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, pagarAmount, note) {
+        async function cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, pagarAmount, note, effectiveDate = '', oldPagarAmount = '') {
             const nameLower = (name || '').trim().toLowerCase();
             if (!nameLower) return;
             const isFactoryKarigar = (category || '').trim().toLowerCase() === 'factory karigar';
+            const effDate = effectiveDate || toKey(new Date());
 
             // 1. Update workers list
             try {
@@ -2499,11 +2622,12 @@
                 await storageSet('khata:workers', JSON.stringify(workersArr));
             } catch (e) { }
 
-            // 2. Cascade update ALL day records (khata:day:*) across all dates
+            // 2. Cascade update day records (khata:day:*) — NEVER overwrite old pagarAmount before effectiveDate
             try {
                 const allKeys = await storageList();
                 const dayKeys = allKeys.filter(k => k && k.startsWith('khata:day:'));
                 for (const k of dayKeys) {
+                    const dateStr = k.replace('khata:day:', '');
                     try {
                         const raw = await storageGet(k);
                         if (!raw) continue;
@@ -2515,7 +2639,11 @@
                                     if (category) row.category = category;
                                     if (master) row.master = master;
                                     if (fixedLabel) row.fixedLabel = fixedLabel;
-                                    if (pagarAmount) row.pagarAmount = pagarAmount;
+                                    if (dateStr >= effDate) {
+                                        if (pagarAmount) row.pagarAmount = pagarAmount;
+                                    } else if (!row.pagarAmount && oldPagarAmount) {
+                                        row.pagarAmount = String(oldPagarAmount);
+                                    }
                                     if (note) row.note = note;
                                     changed = true;
                                 }
@@ -2624,12 +2752,14 @@
                 if (found.note && $('entryNote') && !$('entryNote').value.trim()) $('entryNote').value = found.note;
                 const amt = found.amount || found.pagarAmount;
                 if (amt && $('expAmount') && !$('expAmount').value.trim()) $('expAmount').value = amt;
+                if ($('expPagarDate') && !$('expPagarDate').value) $('expPagarDate').value = toKey(new Date());
                 // understand entries saved from Rojmel (fixedLabel) as well
                 const fl = String(found.fixedLabel || '').toLowerCase();
                 const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : (fl.includes('pasarvo') || fl.includes('પાસરવો')) ? 'pasarvo' : (fl.includes('mending') || fl.includes('મેન્ડિંગ')) ? 'mending' : (fl.includes('rokad') || fl.includes('રોકડ')) ? 'rokadi' : '');
                 if ($('expPagarType') && type) $('expPagarType').value = type;
                 if (saveChangeBtn) saveChangeBtn.style.display = 'block';
             } else {
+                if ($('expPagarDate') && !$('expPagarDate').value) $('expPagarDate').value = toKey(new Date());
                 if (saveChangeBtn) saveChangeBtn.style.display = 'none';
             }
             if ($('masterSave')) $('masterSave').textContent = 'Add Master';
@@ -2691,17 +2821,19 @@
         /* ── ACCOUNTING YEAR MANAGEMENT ── */
         let activeAccountingYear = String(new Date().getFullYear());
 
+        function fmtYShort(dStr) {
+            if (!dStr || !/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return dStr || '';
+            const [y, m, d] = dStr.split('-');
+            return `${d}/${m}/${String(y).slice(-2)}`;
+        }
+
         async function getActiveYear() {
-            let y = await storageGet('khata:active_year') || localStorage.getItem('khata:active_year');
-            if (!y) {
-                try {
-                    const infoRaw = await storageGet('khata:active_year_info') || localStorage.getItem('khata:active_year_info');
-                    if (infoRaw) {
-                        const info = JSON.parse(infoRaw);
-                        if (info && info.id) y = String(info.id);
-                    }
-                } catch (e) { }
+            const info = await getActiveYearInfo();
+            if (info && info.id) {
+                activeAccountingYear = String(info.id);
+                return activeAccountingYear;
             }
+            let y = await storageGet('khata:active_year') || localStorage.getItem('khata:active_year');
             if (!y) {
                 y = String(new Date().getFullYear());
                 await storageSet('khata:active_year', y);
@@ -2711,12 +2843,19 @@
             return activeAccountingYear;
         }
 
-        async function setActiveYear(year) {
-            const yStr = String(year);
+        async function setActiveYear(yearId) {
+            const yStr = String(yearId);
+            const list = await getYearsRecordsList();
+            const matched = list.find(y => y && String(y.id) === yStr);
+            if (matched) {
+                const recStr = JSON.stringify(matched);
+                await storageSet('khata:active_year_info', recStr);
+                localStorage.setItem('khata:active_year_info', recStr);
+            }
             activeAccountingYear = yStr;
             await storageSet('khata:active_year', yStr);
             localStorage.setItem('khata:active_year', yStr);
-            await ensureYearInList(yStr);
+            if (/^\d{4}$/.test(yStr)) await ensureYearInList(yStr);
             updateHeaderYearBadge();
             try { syncChannel.postMessage({ type: 'year-changed', year: yStr, senderTab: window.TAB_ID }); } catch (e) { }
         }
@@ -2755,19 +2894,34 @@
             }
         }
 
-        function updateHeaderYearBadge() {
+        async function updateHeaderYearBadge() {
             const badge = $('headerYearBadge');
-            if (badge) badge.textContent = `📅 ${activeAccountingYear}`;
+            if (!badge) return;
+            const info = await getActiveYearInfo();
+            if (info && info.startDate && info.endDate) {
+                badge.textContent = `📅 ${info.title || info.id} (${fmtYShort(info.startDate)} - ${fmtYShort(info.endDate)})`;
+            } else {
+                badge.textContent = `📅 ${activeAccountingYear}`;
+            }
         }
 
         async function loadYearInMasterModal() {
             const sel = $('masterYearSelect');
             if (!sel) return;
-            const years = await getAvailableYears();
             const cur = await getActiveYear();
-            sel.innerHTML = years.map(y => `<option value="${y}" ${y === cur ? 'selected' : ''}>Year ${y}</option>`).join('') +
-                `<option value="__add__">+ Add Other Year...</option>`;
-            updateHeaderYearBadge();
+            const records = await getYearsRecordsList();
+            if (records.length > 0) {
+                sel.innerHTML = records.map(y => {
+                    const statusTag = y.isCompleted ? '✓ પૂર્ણ (Completed)' : '[ચાલુ / Active]';
+                    const datesTag = (y.startDate && y.endDate) ? `(${fmtYShort(y.startDate)} to ${fmtYShort(y.endDate)})` : '';
+                    return `<option value="${escHtml(y.id)}" ${String(y.id) === cur ? 'selected' : ''}>${escHtml(y.title || y.id)} ${datesTag} ${statusTag}</option>`;
+                }).join('');
+            } else {
+                const years = await getAvailableYears();
+                sel.innerHTML = years.map(y => `<option value="${y}" ${y === cur ? 'selected' : ''}>Year ${y}</option>`).join('') +
+                    `<option value="__add__">+ Add Other Year...</option>`;
+            }
+            await updateHeaderYearBadge();
         }
 
         async function handleYearSelectChange(val) {
@@ -2859,6 +3013,7 @@
             rebuildCatSelect(); rebuildMasterSelect(); rebuildWorkerDatalist();
             if ($('expName')) $('expName').value = currentAccount ? currentAccount.name : '';
             if ($('expAmount')) $('expAmount').value = '';
+            if ($('expPagarDate')) $('expPagarDate').value = toKey(new Date());
             if ($('expPagarType')) $('expPagarType').value = '';
             if ($('entryNote')) $('entryNote').value = '';
             if ($('masterErr')) $('masterErr').style.display = 'none';
@@ -2952,13 +3107,29 @@
             }
             const fixedLabel = pagarType === 'fix' ? 'Fix Pagar' : pagarType === 'daily' ? 'Daily Pagar' : pagarType === 'rokadi' ? 'Rokadi Karigar' : pagarType === 'pasarvo' ? 'Pasarvo (No Slips)' : pagarType === 'mending' ? 'Mending (No Slips)' : '';
 
+            const pagarEffectiveDate = ($('expPagarDate') && $('expPagarDate').value) ? $('expPagarDate').value : toKey(new Date());
+            const existingMaster = masterEntries.find(m => m && m.name && m.name.toLowerCase() === name.toLowerCase());
+            const oldPagarAmount = existingMaster ? String(existingMaster.pagarAmount || existingMaster.amount || '') : '';
+            const oldNum = parseFloat(oldPagarAmount) || 0;
+            const newNum = amount || 0;
+            let pagarHistory = (existingMaster && Array.isArray(existingMaster.pagarHistory)) ? [...existingMaster.pagarHistory] : [];
+            if (newNum > 0) {
+                if (pagarHistory.length === 0 && oldNum > 0 && oldNum !== newNum) {
+                    pagarHistory.push({ fromDate: '0000-01-01', amount: oldNum });
+                }
+                const segIdx = pagarHistory.findIndex(h => h.fromDate === pagarEffectiveDate);
+                if (segIdx !== -1) pagarHistory[segIdx].amount = newNum;
+                else pagarHistory.push({ fromDate: pagarEffectiveDate, amount: newNum });
+                pagarHistory.sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || '')));
+            }
+
             masterEntries = masterEntries.filter(m => m && m.name && m.name.toLowerCase() !== name.toLowerCase());
-            const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', note, _type: 'income', _dateKey: toKey(new Date()) };
+            const entry = { id: uid(), category, master, name, amount, pagarType, fixedLabel, pagarAmount: amount ? String(amount) : '', pagarEffectiveDate, pagarHistory, note, _type: 'income', _dateKey: (existingMaster && existingMaster._dateKey) || toKey(new Date()) };
             masterEntries.push(entry);
             await saveMasterEntries();
 
-            // Run full cascade across workers, all day records, accounts, and broadcast
-            await cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, amount ? String(amount) : '', note);
+            // Run full cascade across workers, day records from effectiveDate onward, accounts, and broadcast
+            await cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, amount ? String(amount) : '', note, pagarEffectiveDate, oldPagarAmount);
 
             // Register in Khata Book accounts list so it appears immediately
             let targetAcc = accounts.find(a => a && a.name && a.name.toLowerCase() === name.toLowerCase());
@@ -2968,23 +3139,31 @@
                 await saveAccounts();
             }
 
-            // If an amount was provided with note, ensure it is recorded in the account's ledger
+            // If an amount was provided with note, ensure it is recorded in the account's ledger for the active year
             if (amount > 0 && targetAcc) {
                 try {
-                    const manual = await loadManualEntries(targetAcc.id, targetAcc.name);
-                    const todayStr = toKey(new Date());
+                    const [allManual, yInfo] = await Promise.all([
+                        loadAllRawManualEntries(targetAcc.id, targetAcc.name),
+                        getActiveYearInfo()
+                    ]);
+                    const activeYId = (yInfo && yInfo.id) ? String(yInfo.id) : activeAccountingYear;
+                    let todayStr = toKey(new Date());
+                    if (yInfo && yInfo.startDate && yInfo.endDate && (todayStr < yInfo.startDate || todayStr > yInfo.endDate)) {
+                        todayStr = yInfo.endDate;
+                    }
                     const isExpense = (note && (note.toLowerCase().includes('upad') || note.toLowerCase().includes('kharch') || note.toLowerCase().includes('debit')));
-                    const hasRecentMatch = manual.some(m => m.date === todayStr && (m.aavak === amount || m.javak === amount) && m.note === (note || category || 'Aavak'));
+                    const hasRecentMatch = allManual.some(m => m.date === todayStr && (!m.yearId || String(m.yearId) === activeYId) && (m.aavak === amount || m.javak === amount) && m.note === (note || category || 'Aavak'));
                     if (!hasRecentMatch) {
-                        manual.push({
+                        allManual.push({
                             id: uid(),
                             date: todayStr,
+                            yearId: activeYId,
                             aavak: isExpense ? 0 : amount,
                             javak: isExpense ? amount : 0,
                             note: note || (category ? category : 'Aavak'),
                             master: master || ''
                         });
-                        await saveManualEntries(targetAcc.id, manual);
+                        await saveManualEntries(targetAcc.id, allManual);
                     }
                 } catch (e) { }
             }
@@ -3028,16 +3207,24 @@
             list.innerHTML = '<div style="text-align:center;color:var(--ink-faint);padding:20px">Loading…</div>';
             let allEntries = [];
             try {
-                const keys = await storageList();
+                const [keys, range] = await Promise.all([storageList(), getActiveDateRange()]);
+                const yInfo = range ? range.info : null;
+                const yList = range ? range.yearsList : null;
                 const dayKeys = keys.filter(k => k && k.startsWith('khata:day:'));
                 for (const key of dayKeys) {
                     const dateStr = key.replace('khata:day:', '');
+                    if (range && range.start && dateStr < range.start) continue;
+                    if (range && range.end && dateStr > range.end) continue;
                     try {
                         const v = await storageGet(key);
                         if (v) {
                             const p = JSON.parse(v);
-                            (p.income || []).forEach(e => allEntries.push({ ...e, _dateKey: dateStr, _type: 'income' }));
-                            (p.expense || []).forEach(e => allEntries.push({ ...e, _dateKey: dateStr, _type: 'expense' }));
+                            (p.income || []).forEach(e => {
+                                if (!range || itemBelongsToYear(e, dateStr, yInfo, yList)) allEntries.push({ ...e, _dateKey: dateStr, _type: 'income' });
+                            });
+                            (p.expense || []).forEach(e => {
+                                if (!range || itemBelongsToYear(e, dateStr, yInfo, yList)) allEntries.push({ ...e, _dateKey: dateStr, _type: 'expense' });
+                            });
                         }
                     } catch (err) { }
                 }
@@ -3089,16 +3276,24 @@
                         }
                         openDetail(targetAcc);
                     }
-                    const manual = await loadManualEntries(targetAcc.id, targetAcc.name);
-                    const todayStr = toKey(new Date());
-                    manual.push({
+                    const [allManual, yInfo] = await Promise.all([
+                        loadAllRawManualEntries(targetAcc.id, targetAcc.name),
+                        getActiveYearInfo()
+                    ]);
+                    const activeYId = (yInfo && yInfo.id) ? String(yInfo.id) : activeAccountingYear;
+                    let todayStr = toKey(new Date());
+                    if (yInfo && yInfo.startDate && yInfo.endDate && (todayStr < yInfo.startDate || todayStr > yInfo.endDate)) {
+                        todayStr = yInfo.endDate;
+                    }
+                    allManual.push({
                         id: uid(),
                         date: todayStr,
+                        yearId: activeYId,
                         aavak: item.amount || 0,
                         javak: 0,
                         note: item.note ? item.note : item.category || 'Aavak'
                     });
-                    await saveManualEntries(targetAcc.id, manual);
+                    await saveManualEntries(targetAcc.id, allManual);
                     $('kpOverlay').classList.remove('open');
                     await renderLedger();
                     setStatus(`Added "${item.name}" to Aavak in ${targetAcc.name}.`, false);

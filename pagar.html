@@ -1364,15 +1364,90 @@
             return Array.from(keySet);
         };
 
+        function _getYearCreatedMs(y) {
+            if (!y) return 0;
+            if (y.createdAt) {
+                const t = Date.parse(y.createdAt);
+                if (!isNaN(t)) return t;
+            }
+            if (y.id && typeof y.id === 'string' && y.id.includes('_')) {
+                const suffix = y.id.split('_').pop();
+                const t = parseInt(suffix, 36);
+                if (!isNaN(t) && t > 1000000000000) return t;
+            }
+            if (y.updatedAt) {
+                const t = Date.parse(y.updatedAt);
+                if (!isNaN(t)) return t;
+            }
+            return 0;
+        }
+
+        function getYearsRecordsListSync() {
+            let list = [];
+            try {
+                const raw = userLocalGet('khata:years_records_list') || localStorage.getItem('khata:years_records_list');
+                if (raw) list = JSON.parse(raw);
+            } catch (e) { }
+            return Array.isArray(list) ? list : [];
+        }
+
+        function getActiveYearInfoSync() {
+            try {
+                const raw = userLocalGet('khata:active_year_info') || localStorage.getItem('khata:active_year_info');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.id) return parsed;
+                }
+            } catch (e) { }
+            return null;
+        }
+
+        function itemBelongsToYear(item, dateStr, yearInfo, yearsList) {
+            const activeId = yearInfo && yearInfo.id ? String(yearInfo.id) : '';
+            const dStr = (item && item.date) ? item.date : (dateStr || '');
+
+            if (item && item.yearId) {
+                return activeId ? (String(item.yearId) === activeId) : false;
+            }
+            if (!yearInfo) return true;
+            const sDate = yearInfo.startDate || '';
+            const eDate = yearInfo.endDate || '';
+            if (dStr && sDate && dStr < sDate) return false;
+            if (dStr && eDate && dStr > eDate) return false;
+
+            const list = Array.isArray(yearsList) ? yearsList : [];
+            if (list.length > 1) {
+                const matching = list.filter(y => {
+                    if (!y) return false;
+                    if (!dStr) return true;
+                    return (!y.startDate || dStr >= y.startDate) && (!y.endDate || dStr <= y.endDate);
+                });
+                if (matching.length > 1) {
+                    matching.sort((a, b) => (_getYearCreatedMs(a) - _getYearCreatedMs(b)) || String(a.startDate || '').localeCompare(String(b.startDate || '')));
+                    return String(matching[0].id) === activeId;
+                }
+                if (matching.length === 1) {
+                    return String(matching[0].id) === activeId;
+                }
+                return false;
+            }
+            return true;
+        }
+
         function getActiveYear() {
-            let y = localStorage.getItem('khata:active_year');
-            if (!y || !/^\d{4}$/.test(y)) {
+            const info = getActiveYearInfoSync();
+            if (info && info.id) return String(info.id);
+            let y = userLocalGet('khata:active_year') || localStorage.getItem('khata:active_year');
+            if (!y || !y.trim()) {
                 y = String(new Date().getFullYear());
             }
             return String(y);
         }
 
         async function getAvailableYears() {
+            const records = getYearsRecordsListSync();
+            if (records.length > 0) return records.map(r => String(r.id));
+
             let list = [];
             try {
                 const raw = localStorage.getItem('khata:years_list');
@@ -1396,11 +1471,25 @@
             return list;
         }
 
+        function _fmtPagarShortDate(dStr) {
+            if (!dStr || !/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return '';
+            const [y, m, d] = dStr.split('-');
+            return `${d}/${m}/${String(y).slice(-2)}`;
+        }
+
         async function renderPagarYearSelect() {
             const sel = $('pagarYearSelect');
             if (!sel) return;
-            const years = await getAvailableYears();
             const cur = getActiveYear();
+            const records = getYearsRecordsListSync();
+            if (records.length > 0) {
+                sel.innerHTML = records.map(r => {
+                    const dates = (r.startDate && r.endDate) ? ` (${_fmtPagarShortDate(r.startDate)} - ${_fmtPagarShortDate(r.endDate)})` : '';
+                    return `<option value="${String(r.id).replace(/"/g, '&quot;')}" ${String(r.id) === cur ? 'selected' : ''}>${r.title || r.id}${dates}</option>`;
+                }).join('');
+                return;
+            }
+            const years = await getAvailableYears();
             sel.innerHTML = years.map(y => `<option value="${y}" ${y === cur ? 'selected' : ''}>${y}</option>`).join('') +
                 `<option value="__add__">+ Add Year...</option>`;
         }
@@ -1410,16 +1499,28 @@
                 const entered = prompt('Enter 4-digit Year (e.g. 2027):');
                 if (entered && /^\d{4}$/.test(entered.trim())) {
                     const y = entered.trim();
+                    userLocalSet('khata:active_year', y);
                     localStorage.setItem('khata:active_year', y);
-                    try { syncChannel.postMessage({ type: 'year-changed', year: y }); } catch (e) { }
+                    await storageSet('khata:active_year', y);
+                    try { syncChannel.postMessage({ type: 'year-changed', year: y, senderTab: window.TAB_ID }); } catch (e) { }
                     location.reload();
                 } else {
                     renderPagarYearSelect();
                 }
                 return;
             }
+            const records = getYearsRecordsListSync();
+            const matched = records.find(r => String(r.id) === String(val));
+            if (matched) {
+                const recStr = JSON.stringify(matched);
+                userLocalSet('khata:active_year_info', recStr);
+                localStorage.setItem('khata:active_year_info', recStr);
+                await storageSet('khata:active_year_info', recStr);
+            }
+            userLocalSet('khata:active_year', val);
             localStorage.setItem('khata:active_year', val);
-            try { syncChannel.postMessage({ type: 'year-changed', year: val }); } catch (e) { }
+            await storageSet('khata:active_year', val);
+            try { syncChannel.postMessage({ type: 'year-changed', year: val, senderTab: window.TAB_ID }); } catch (e) { }
             location.reload();
         }
 
@@ -1498,10 +1599,23 @@
                 const compOverride = (await storageGet('khata:company_name')) || userLocalGet('khata:company_name') || localStorage.getItem('khata:company_name') || localStorage.getItem('u:' + getAuthUser() + ':khata:company_name');
                 const curY = getActiveYear();
                 const specificKey = `khata_pagar_data_${curY}`;
-                const s = (await storageGet(specificKey)) || (await storageGet('khata_pagar_data')) || userLocalGet(specificKey) || userLocalGet('khata_pagar_data');
+                const records = getYearsRecordsListSync();
+                const earliestRecord = records.length ? [...records].sort((a, b) => _getYearCreatedMs(a) - _getYearCreatedMs(b))[0] : null;
+                const allowLegacyFallback = (records.length <= 1) || (earliestRecord && String(earliestRecord.id) === curY);
+
+                let s = (await storageGet(specificKey)) || userLocalGet(specificKey);
+                if (!s && allowLegacyFallback) {
+                    s = (await storageGet('khata_pagar_data')) || userLocalGet('khata_pagar_data');
+                }
                 if (compOverride && compOverride.trim()) {
                     globalCompanyName = compOverride.trim();
                 }
+                const mn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                const now = new Date();
+                const activeInfo = getActiveYearInfoSync();
+                const displayYr = (activeInfo && activeInfo.startDate) ? activeInfo.startDate.slice(0, 4) : (String(curY).slice(0, 4) || now.getFullYear());
+                globalMonthLabel = `${mn[now.getMonth()]} ${displayYr} पगार`;
+
                 if (s) {
                     const parsed = typeof s === 'string' ? JSON.parse(s) : s;
                     if (!compOverride && parsed.globalCompanyName && parsed.globalCompanyName.trim()) {
@@ -1509,12 +1623,8 @@
                     }
 
                     if (parsed.ratesData) ratesData = parsed.ratesData;
-                    if (parsed.opWorkerDuties) opWorkerDuties = parsed.opWorkerDuties;
-                    if (parsed.fixWorkerDuties) fixWorkerDuties = parsed.fixWorkerDuties;
-
-                    const mn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-                    const now = new Date();
-                    globalMonthLabel = `${mn[now.getMonth()]} ${curY} पगार`;
+                    opWorkerDuties = parsed.opWorkerDuties || {};
+                    fixWorkerDuties = parsed.fixWorkerDuties || {};
 
                     if (parsed.opSlipsData && Array.isArray(parsed.opSlipsData)) {
                         opSlipsData = parsed.opSlipsData.map((slip, idx) => ({
@@ -1534,11 +1644,18 @@
                             company: globalCompanyName || 'TAPU FAB',
                             month: globalMonthLabel,
                             salary: slip.salary || 0,
+                            salaryHistory: Array.isArray(slip.salaryHistory) ? slip.salaryHistory : [],
                             days: slip.days !== undefined ? slip.days : 30,
                             upad: slip.upad || [],
                             duties: slip.name && fixWorkerDuties[slip.name] ? fixWorkerDuties[slip.name] : (slip.duties || [])
                         }));
                     }
+                } else {
+                    // Brand-new year set with no saved data yet -> start slips blank cleanly
+                    opWorkerDuties = {};
+                    fixWorkerDuties = {};
+                    opSlipsData = Array.from({ length: 36 }, (_, i) => ({ slipNo: i + 1, name: '', company: globalCompanyName || 'TAPU FAB', month: globalMonthLabel, duties: [], upad: [] }));
+                    fixSlipsData = Array.from({ length: 36 }, (_, i) => ({ slipNo: i + 1, category: 'HELPAR :-', name: '', company: globalCompanyName || 'TAPU FAB', month: globalMonthLabel, salary: 0, salaryHistory: [], days: 30, upad: [], duties: [] }));
                 }
                 if (!globalCompanyName) {
                     globalCompanyName = 'TAPU FAB';
@@ -1569,16 +1686,22 @@
             _saveStorageTimer = setTimeout(async () => {
                 try {
                     const curY = getActiveYear();
+                    const records = getYearsRecordsListSync();
+                    const earliestRecord = records.length ? [...records].sort((a, b) => _getYearCreatedMs(a) - _getYearCreatedMs(b))[0] : null;
+                    const updateLegacyKey = (records.length <= 1) || (earliestRecord && String(earliestRecord.id) === curY);
+
                     const dataObj = { globalCompanyName, ratesData, opSlipsData, fixSlipsData, opWorkerDuties, fixWorkerDuties };
                     const str = JSON.stringify(dataObj);
                     userLocalSet(`khata_pagar_data_${curY}`, str);
-                    userLocalSet('khata_pagar_data', str);
                     if (globalCompanyName && globalCompanyName.trim()) {
                         userLocalSet('khata:company_name', globalCompanyName);
                         await storageSet('khata:company_name', globalCompanyName);
                     }
                     await storageSet(`khata_pagar_data_${curY}`, str);
-                    await storageSet('khata_pagar_data', str);
+                    if (updateLegacyKey) {
+                        userLocalSet('khata_pagar_data', str);
+                        await storageSet('khata_pagar_data', str);
+                    }
                 } catch (e) { }
             }, 400);
         }
@@ -1748,6 +1871,8 @@
             const upadByWorker = new Map();
             const seenByWorker = new Map();
             const masterByName = new Map();
+            const yearInfo = getActiveYearInfoSync();
+            const yearsList = getYearsRecordsListSync();
 
             // 1. Parse master entries ONCE
             try {
@@ -1766,12 +1891,17 @@
                         const amt = found.amount || found.pagarAmount || found.salary || '';
                         const fl = String(found.fixedLabel || '').toLowerCase();
                         const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
-                        masterByName.set(nl, { category: cat, pagarAmount: amt, pagarType: type });
+                        masterByName.set(nl, {
+                            category: cat,
+                            pagarAmount: amt,
+                            pagarType: type,
+                            pagarHistory: Array.isArray(found.pagarHistory) ? found.pagarHistory : []
+                        });
                     });
                 }
             } catch (e) { }
 
-            // 2. Load & parse all khata:day:* keys ONCE in parallel
+            // 2. Load & parse khata:day:* keys ONCE in parallel (isolated to active year set!)
             try {
                 const keys = await getAllKeys();
                 const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:')).sort();
@@ -1781,9 +1911,12 @@
                     const raw = raws[idx];
                     if (!raw) continue;
                     const dateStr = dayKeys[idx].replace('khata:day:', '');
+                    if (yearInfo && yearInfo.startDate && dateStr < yearInfo.startDate) continue;
+                    if (yearInfo && yearInfo.endDate && dateStr > yearInfo.endDate) continue;
                     try {
                         const dayObj = JSON.parse(raw);
                         (dayObj.expense || []).forEach(item => {
+                            if (!itemBelongsToYear(item, dateStr, yearInfo, yearsList)) return;
                             const nameLower = (item.name || '').trim().toLowerCase();
                             if (!nameLower) return;
                             const numAmt = Number(item.amount || item.javak || 0);
@@ -1911,15 +2044,24 @@
                         }
                     }
 
-                    // 5. Sync upad & master info (Category & Salary) for Fix Slips using in-memory snapshot map
+                    // 5. Sync upad & master info (Category, Salary & History) for Fix Slips using in-memory snapshot map
+                    const activeYInfo = getActiveYearInfoSync();
                     for (let i = 0; i < fixSlipsData.length; i++) {
                         if (fixSlipsData[i].name && !fixSlipsData[i].name.startsWith('Fix Worker #')) {
                             const nl = fixSlipsData[i].name.trim().toLowerCase();
                             const mInfo = snapshot.masterByName.get(nl) || null;
                             if (mInfo) {
                                 if (mInfo.category) fixSlipsData[i].category = mInfo.category;
-                                if (mInfo.pagarAmount && !(parseFloat(fixSlipsData[i].salary) > 0)) {
-                                    fixSlipsData[i].salary = parseFloat(mInfo.pagarAmount) || 0;
+                                if (Array.isArray(mInfo.pagarHistory) && mInfo.pagarHistory.length > 0) {
+                                    fixSlipsData[i].salaryHistory = mInfo.pagarHistory;
+                                }
+                                if (mInfo.pagarAmount) {
+                                    const asOfDate = (activeYInfo && activeYInfo.isCompleted && activeYInfo.endDate) ? activeYInfo.endDate : '9999-12-31';
+                                    const hist = fixSlipsData[i].salaryHistory || [];
+                                    const resolvedAsOf = hist.length ? getRateAsOfDate(hist, asOfDate, mInfo.pagarAmount) : (parseFloat(mInfo.pagarAmount) || 0);
+                                    if (!(parseFloat(fixSlipsData[i].salary) > 0) || hist.length > 0) {
+                                        fixSlipsData[i].salary = resolvedAsOf;
+                                    }
                                 }
                             }
                             const khataUpad = (snapshot.upadByWorker.get(nl) || []).map(x => ({ ...x }));
@@ -2125,13 +2267,95 @@
             return { gross, totalUpad, net: gross - totalUpad, filteredUpad: upadList };
         }
 
+        function getRateAsOfDate(history, dateStr, fallbackSalary) {
+            if (!Array.isArray(history) || !history.length) return Number(fallbackSalary) || 0;
+            const sorted = [...history].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || '')));
+            let chosen = Number(sorted[0].amount) || Number(fallbackSalary) || 0;
+            for (const entry of sorted) {
+                if (!entry.fromDate || entry.fromDate <= dateStr) {
+                    chosen = Number(entry.amount) || chosen;
+                }
+            }
+            return chosen;
+        }
+
+        function resolveFixSalaryForPeriod(slip, filter, days) {
+            const hist = Array.isArray(slip.salaryHistory) ? [...slip.salaryHistory].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || ''))) : [];
+            const fallbackSal = Number(slip.salary) || 0;
+            if (hist.length === 0) {
+                const dailyRate = Math.round(fallbackSal / 30);
+                const basePay = Math.round((fallbackSal / 30) * days);
+                return { salary: fallbackSal, dailyRate, basePay, salaryDisplay: `₹${fallbackSal}` };
+            }
+
+            const yInfo = getActiveYearInfoSync();
+            let pStart = normalizeToDateString(filter && filter.from);
+            let pEnd = normalizeToDateString(filter && filter.to);
+
+            if (!pStart && !pEnd) {
+                if (yInfo && yInfo.isCompleted && yInfo.endDate) {
+                    const sal = getRateAsOfDate(hist, yInfo.endDate, fallbackSal);
+                    return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
+                }
+                const now = new Date();
+                const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+                const latestChange = hist[hist.length - 1];
+                if (hist.length > 1 && latestChange && latestChange.fromDate && latestChange.fromDate.startsWith(curYm)) {
+                    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                    pStart = `${curYm}-01`;
+                    pEnd = `${curYm}-${String(lastDay).padStart(2, '0')}`;
+                } else {
+                    const sal = getRateAsOfDate(hist, '9999-12-31', fallbackSal);
+                    return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
+                }
+            } else {
+                if (!pStart) pStart = (yInfo && yInfo.startDate) ? yInfo.startDate : `${pEnd.slice(0, 7)}-01`;
+                if (!pEnd) pEnd = (yInfo && yInfo.endDate) ? yInfo.endDate : pStart;
+            }
+
+            if (pEnd < pStart) { const tmp = pStart; pStart = pEnd; pEnd = tmp; }
+
+            // Compute exact day-by-day rate across [pStart .. pEnd]
+            const [sy, sm, sd] = pStart.split('-').map(Number);
+            const [ey, em, ed] = pEnd.split('-').map(Number);
+            const cur = new Date(sy, sm - 1, sd);
+            const end = new Date(ey, em - 1, ed);
+            let totalCalDays = 0;
+            let weightedDailySum = 0;
+            const ratesUsed = [];
+
+            while (cur <= end && totalCalDays < 370) {
+                const ds = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+                const r = getRateAsOfDate(hist, ds, fallbackSal);
+                weightedDailySum += (r / 30);
+                if (!ratesUsed.length || ratesUsed[ratesUsed.length - 1] !== r) ratesUsed.push(r);
+                totalCalDays++;
+                cur.setDate(cur.getDate() + 1);
+            }
+
+            if (totalCalDays <= 0) {
+                const sal = getRateAsOfDate(hist, pEnd, fallbackSal);
+                return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
+            }
+
+            const avgDaily = weightedDailySum / totalCalDays;
+            const basePay = Math.round(avgDaily * days);
+            const latestSal = ratesUsed[ratesUsed.length - 1] || fallbackSal;
+            const salaryDisplay = ratesUsed.length > 1 ? ratesUsed.map(r => '₹' + Number(r).toLocaleString('en-IN')).join(' → ') : `₹${latestSal}`;
+            return { salary: latestSal, dailyRate: Math.round(avgDaily), basePay, salaryDisplay };
+        }
+
         function calcFixSlip(slip, filter = fixDateFilter) {
             const hasWorker = slip.name && slip.name.trim() !== '' && !slip.name.startsWith('Fix Worker #');
-            const salary = hasWorker ? (Number(slip.salary) || 0) : 0;
             const days = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
-            const dailyRate = Math.round(salary / 30);
-            // Count like: salary / 30 * days (e.g. 50000 / 30 * 23)
-            const basePay = Math.round((salary / 30) * days);
+            let salary = 0, dailyRate = 0, basePay = 0, salaryDisplay = '₹0';
+            if (hasWorker) {
+                const resolved = resolveFixSalaryForPeriod(slip, filter, days);
+                salary = resolved.salary;
+                dailyRate = resolved.dailyRate;
+                basePay = resolved.basePay;
+                salaryDisplay = resolved.salaryDisplay;
+            }
             const dutiesTotal = (slip.duties || []).reduce((s, d) => s + ((d.qty || 0) * (d.rate || 0)), 0);
             const gross = basePay + dutiesTotal;
             const isFiltered = Boolean(filter && (filter.from || filter.to));
@@ -2139,7 +2363,7 @@
                 ? (isFiltered ? (slip.upad || []).filter(u => _inDateRange(u.date, filter.from, filter.to)) : (slip.upad || []))
                 : [];
             let totalUpad = upadList.reduce((s, u) => s + Math.abs(Number(u.amount) || 0), 0);
-            return { gross, basePay, dutiesTotal, totalUpad, net: gross - totalUpad, dailyRate, days, salary, filteredUpad: upadList };
+            return { gross, basePay, dutiesTotal, totalUpad, net: gross - totalUpad, dailyRate, days, salary, salaryDisplay, filteredUpad: upadList };
         }
 
         function navOpPage(dir) {
@@ -2317,7 +2541,7 @@
         function setFixPage(p) { fixCurrentPage = p; renderFixSlips(); }
 
         function createFixSlipCard(slip, sIdx) {
-            const { gross, basePay, totalUpad, net, dailyRate, days, salary, filteredUpad } = calcFixSlip(slip, fixDateFilter);
+            const { gross, basePay, totalUpad, net, dailyRate, days, salary, salaryDisplay, filteredUpad } = calcFixSlip(slip, fixDateFilter);
             const displayUpad = totalUpad;
             const displayNet = net;
             const isPaid = displayNet >= 0;
@@ -2376,7 +2600,7 @@
                             <div style="display:flex;align-items:center;gap:8px;">
                                 <div style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:#555;">
                                     <span>પગાર:</span>
-                                    <span style="background:#F6F4EB;border:1.5px solid #D0C9B8;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:900;font-family:'JetBrains Mono',monospace;color:#000;">₹${salary}</span>
+                                    <span style="background:#F6F4EB;border:1.5px solid #D0C9B8;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:900;font-family:'JetBrains Mono',monospace;color:#000;">${salaryDisplay || ('₹' + salary)}</span>
                                 </div>
                                 <div style="font-size:13px;font-weight:900;color:#c00;">${formatFilterMonthLabel(fixDateFilter, slip.month)}</div>
                             </div>
@@ -2477,6 +2701,7 @@
                 const masterInfo = await fetchWorkerMasterFromKhata(newName);
                 if (masterInfo) {
                     if (masterInfo.category) fixSlipsData[sIdx].category = masterInfo.category;
+                    if (Array.isArray(masterInfo.pagarHistory)) fixSlipsData[sIdx].salaryHistory = masterInfo.pagarHistory;
                     if (masterInfo.pagarAmount) fixSlipsData[sIdx].salary = parseFloat(masterInfo.pagarAmount) || 0;
                 }
                 if (!fixWorkerDuties[newName]) fixWorkerDuties[newName] = fixSlipsData[sIdx].duties || [];
@@ -2520,7 +2745,12 @@
             saveStorage(); renderOpSlips();
         }
         function updateFixCategory(idx, val) { fixSlipsData[idx].category = val; saveStorage(); }
-        function updateFixSalary(idx, val) { fixSlipsData[idx].salary = parseFloat(val) || 0; saveStorage(); renderFixSlips(); }
+        function updateFixSalary(idx, val) {
+            const num = parseFloat(val) || 0;
+            fixSlipsData[idx].salary = num;
+            fixSlipsData[idx].salaryHistory = [{ fromDate: '0000-01-01', amount: num }];
+            saveStorage(); renderFixSlips();
+        }
         function updateFixDays(idx, val) { fixSlipsData[idx].days = parseFloat(val) || 30; saveStorage(); renderFixSlips(); }
         function updateFixUpadRef(sIdx, uIdx, val) { fixSlipsData[sIdx].upad[uIdx].ref = val; fixSlipsData[sIdx].upad[uIdx].note = val; saveStorage(); }
         function updateFixUpadDate(sIdx, uIdx, val) { fixSlipsData[sIdx].upad[uIdx].date = val; saveStorage(); }
