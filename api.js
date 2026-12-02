@@ -811,21 +811,6 @@
                 }
             }
 
-            if (isBackendActive && isDbConnected && u) {
-                try {
-                    const res = await fetchWithTimeout(API_BASE + '/api/data/' + encodeURIComponent(u) + '/keys?_t=' + Date.now(), {
-                        headers: getHeaders(),
-                        cache: 'no-store'
-                    }, 8000);
-                    if (res.ok) {
-                        const json = await res.json();
-                        if (json.success && Array.isArray(json.keys)) {
-                            json.keys.forEach(k => keySet.add(k));
-                        }
-                    }
-                } catch (e) { }
-            }
-
             return Array.from(keySet);
         },
 

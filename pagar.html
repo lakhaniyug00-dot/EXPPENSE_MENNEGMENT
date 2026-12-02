@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.9"></script>
+    <script src="api.js?v=4.0"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -27,8 +27,9 @@
             --rust-bg: #FDF0EB;
             --gold: #A0701A;
             --gold-bg: #FDF5E6;
-            --carry: #3F51B5;
-            --carry-bg: #E8EAF6;
+            --carry: #5B4FA8;
+            --carry-bg: #ECEAF8;
+            --carry-border: #C4BFEA;
         }
 
         * {
@@ -165,6 +166,62 @@
             padding: 20px;
             width: 100%;
             flex: 1;
+        }
+
+        .carry-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: var(--carry-bg);
+            border: 1px solid var(--carry-border);
+            border-radius: 10px;
+            padding: 9px 14px;
+            margin-bottom: 16px;
+            cursor: pointer;
+            transition: filter 0.15s ease;
+        }
+
+        .carry-banner:hover {
+            filter: brightness(0.98);
+        }
+
+        .carry-banner.carry-neg {
+            background: #FDE8E8;
+            border-color: #EAB4B4;
+        }
+
+        .carry-banner .carry-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .carry-banner .carry-label {
+            color: var(--carry);
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .carry-banner .carry-date-pill {
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--carry);
+            background: rgba(255, 255, 255, 0.55);
+            padding: 2px 8px;
+            border-radius: 10px;
+        }
+
+        .carry-banner .carry-amount {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 14.5px;
+            font-weight: 700;
+            color: var(--carry);
+        }
+
+        .carry-banner.carry-neg .carry-label,
+        .carry-banner.carry-neg .carry-date-pill,
+        .carry-banner.carry-neg .carry-amount {
+            color: #B42318;
         }
 
         .section-hdr {
@@ -937,6 +994,14 @@
     </div>
 
     <main class="container">
+        <div class="carry-banner no-print" id="pagarBalanceBanner" style="display:none;" onclick="window.location.href='/dilyex'" title="Rojmel Balance — click to open Rojmel">
+            <div class="carry-left">
+                <span class="carry-label">Balance</span>
+                <span class="carry-date-pill" id="pagarBalanceDate">📅 —</span>
+            </div>
+            <div class="carry-amount" id="pagarBalanceAmount">₹0</div>
+        </div>
+
         <!-- VIEW 1: SET OPRATER PAGAR -->
         <section id="viewRates">
             <div class="section-hdr">
@@ -1601,7 +1666,7 @@
                 }
                 phData = null;
                 await loadLocalStorageState();
-                await syncAllKhataData();
+                await syncAllKhataData(true);
                 if (currentTab === 'rates') renderRatesTable();
                 renderOpSlips();
                 renderFixSlips();
@@ -1621,16 +1686,10 @@
             }
         });
 
-        window.addEventListener('focus', async () => {
-            // Skip re-render if user is currently typing in an input / textarea
+        window.addEventListener('focus', () => {
             const active = document.activeElement;
             if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) return;
-            await loadLocalStorageState();
-            await syncAllKhataData();
-            renderOpSlips();
-            renderFixSlips();
-            if (currentTab === 'op_total') renderOpTotalTable();
-            else if (currentTab === 'fix_total') renderFixTotalTable();
+            renderAuthHeader();
         });
 
         // ── KHATA SYNC ──
@@ -1750,40 +1809,137 @@
             };
         }
 
-        async function fetchWorkerUpadFromKhata(workerName) {
-            if (!workerName) return [];
-            const nameLower = workerName.trim().toLowerCase();
-            let upadEntries = [];
-            const seenKeys = new Set();
-            const addEntry = (ref, date, amount, id) => {
-                const numAmt = Number(amount || 0);
-                if (numAmt <= 0) return;
-                const key = (id || '') + '|' + (date || '') + '|' + (ref || '') + '|' + numAmt;
-                if (seenKeys.has(key)) return;
-                seenKeys.add(key);
-                let dt = date || '';
-                upadEntries.push({ ref: (ref && ref.trim()) ? ref.trim() : 'Kharchi', note: (ref && ref.trim()) ? ref.trim() : 'Kharchi', date: dt, amount: numAmt, fromKhata: true });
-            };
+        const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'];
+        function formatRojmelShortDate(dateStr) {
+            if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || '—';
+            const [y, m, d] = dateStr.split('-').map(Number);
+            const mon = SHORT_MONTHS[m - 1] || '';
+            return `${d} ${mon} ${y}`;
+        }
+
+        function renderPagarBalanceBanner(summary) {
+            const banner = document.getElementById('pagarBalanceBanner');
+            const dateEl = document.getElementById('pagarBalanceDate');
+            const amtEl = document.getElementById('pagarBalanceAmount');
+            if (!banner || !dateEl || !amtEl) return;
+            if (!summary || !summary.hasData || !summary.lastDateStr) {
+                banner.style.display = 'none';
+                return;
+            }
+            const isNeg = summary.amount < 0;
+            banner.classList.toggle('carry-neg', isNeg);
+            dateEl.textContent = '📅 ' + formatRojmelShortDate(summary.lastDateStr);
+            amtEl.textContent = (isNeg ? '−' : '') + rupee(summary.amount);
+            banner.style.display = 'flex';
+        }
+
+        async function buildKhataSnapshot() {
+            const upadByWorker = new Map();
+            const seenByWorker = new Map();
+            const masterByName = new Map();
+            const rojmelDays = [];
+
+            // 1. Parse master entries ONCE
+            try {
+                const mastersRaw = await storageGet('khata:master_entries');
+                if (mastersRaw) {
+                    const masterEntries = JSON.parse(mastersRaw) || [];
+                    masterEntries.forEach(found => {
+                        if (!found || !found.name || !found.name.trim()) return;
+                        const nl = found.name.trim().toLowerCase();
+                        if (masterByName.has(nl)) return;
+                        const cat = (found.master && found.master.trim())
+                            ? found.master.trim()
+                            : ((found.subCategory && found.subCategory.trim())
+                                ? found.subCategory.trim()
+                                : ((found.category && found.category.trim()) ? found.category.trim() : ''));
+                        const amt = found.amount || found.pagarAmount || found.salary || '';
+                        const fl = String(found.fixedLabel || '').toLowerCase();
+                        const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
+                        masterByName.set(nl, { category: cat, pagarAmount: amt, pagarType: type });
+                    });
+                }
+            } catch (e) { }
+
+            // 2. Load & parse all khata:day:* keys ONCE in parallel
             try {
                 const keys = await getAllKeys();
-                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:'));
-                for (const key of dayKeys) {
-                    const dateStr = key.replace('khata:day:', '');
+                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:')).sort();
+                const raws = await Promise.all(dayKeys.map(k => storageGet(k).catch(() => null)));
+
+                for (let idx = 0; idx < dayKeys.length; idx++) {
+                    const raw = raws[idx];
+                    if (!raw) continue;
+                    const dateStr = dayKeys[idx].replace('khata:day:', '');
                     try {
-                        const raw = await storageGet(key);
-                        if (raw) {
-                            const dayObj = JSON.parse(raw);
-                            (dayObj.expense || []).forEach(item => {
-                                if ((item.name || '').trim().toLowerCase() === nameLower) {
-                                    const amt = Number(item.amount || item.javak || 0);
-                                    if (amt > 0) addEntry(item.note || item.description || item.category || item.master || 'Rojmel Kharch', dateStr, amt, item.id);
-                                }
-                            });
+                        const dayObj = JSON.parse(raw);
+                        const incArr = dayObj.income || [];
+                        const expArr = dayObj.expense || [];
+
+                        if (incArr.length > 0 || expArr.length > 0) {
+                            const inc = incArr.reduce((s, e) => s + Number(e.amount || 0), 0);
+                            const exp = expArr.reduce((s, e) => s + Number(e.amount || 0), 0);
+                            rojmelDays.push({ dateStr, net: inc - exp });
                         }
+
+                        expArr.forEach(item => {
+                            const nameLower = (item.name || '').trim().toLowerCase();
+                            if (!nameLower) return;
+                            const numAmt = Number(item.amount || item.javak || 0);
+                            if (numAmt <= 0) return;
+
+                            let seen = seenByWorker.get(nameLower);
+                            if (!seen) { seen = new Set(); seenByWorker.set(nameLower, seen); }
+                            const ref = item.note || item.description || item.category || item.master || 'Rojmel Kharch';
+                            const dedupKey = (item.id || '') + '|' + dateStr + '|' + ref + '|' + numAmt;
+                            if (seen.has(dedupKey)) return;
+                            seen.add(dedupKey);
+
+                            let arr = upadByWorker.get(nameLower);
+                            if (!arr) { arr = []; upadByWorker.set(nameLower, arr); }
+                            const cleanRef = (ref && String(ref).trim()) ? String(ref).trim() : 'Kharchi';
+                            arr.push({ ref: cleanRef, note: cleanRef, date: dateStr, amount: numAmt, fromKhata: true });
+                        });
                     } catch (e) { }
                 }
-            } catch (e) { console.error('fetchWorkerUpad error', e); }
-            return upadEntries;
+            } catch (e) { console.error('buildKhataSnapshot error', e); }
+
+            // 3. Compute cumulative Rojmel Balance banner (matching active accounting year if configured)
+            let yearStart = '';
+            try {
+                const yRaw = await storageGet('khata:active_year_info');
+                if (yRaw) {
+                    const yi = JSON.parse(yRaw);
+                    if (yi && yi.startDate) yearStart = yi.startDate;
+                }
+            } catch (e) { }
+
+            let filteredDays = yearStart ? rojmelDays.filter(d => d.dateStr >= yearStart) : rojmelDays;
+            if (!filteredDays.length && rojmelDays.length) filteredDays = rojmelDays;
+
+            let cumulativeNet = 0;
+            let lastDateStr = '';
+            filteredDays.forEach(d => {
+                cumulativeNet += d.net;
+                if (d.dateStr > lastDateStr) lastDateStr = d.dateStr;
+            });
+
+            return {
+                upadByWorker,
+                masterByName,
+                rojmelBalance: {
+                    hasData: filteredDays.length > 0 && !!lastDateStr,
+                    amount: cumulativeNet,
+                    lastDateStr
+                }
+            };
+        }
+
+        async function fetchWorkerUpadFromKhata(workerName, snapshot = null) {
+            if (!workerName) return [];
+            const nameLower = workerName.trim().toLowerCase();
+            const snap = snapshot || await buildKhataSnapshot();
+            return (snap.upadByWorker.get(nameLower) || []).map(x => ({ ...x }));
         }
 
         function mergeUpadLists(existingList, khataList) {
@@ -1801,121 +1957,115 @@
             return result;
         }
 
-        async function fetchWorkerMasterFromKhata(workerName) {
+        async function fetchWorkerMasterFromKhata(workerName, snapshot = null) {
             if (!workerName) return null;
             const nameLower = workerName.trim().toLowerCase();
-            try {
-                const mastersRaw = await storageGet('khata:master_entries');
-                if (mastersRaw) {
-                    const masterEntries = JSON.parse(mastersRaw) || [];
-                    const found = masterEntries.find(m => m && m.name && m.name.trim().toLowerCase() === nameLower);
-                    if (found) {
-                        const cat = (found.master && found.master.trim())
-                            ? found.master.trim()
-                            : ((found.subCategory && found.subCategory.trim())
-                                ? found.subCategory.trim()
-                                : ((found.category && found.category.trim()) ? found.category.trim() : ''));
-                        const amt = found.amount || found.pagarAmount || found.salary || '';
-                        const fl = String(found.fixedLabel || '').toLowerCase();
-                        const type = found.pagarType || (fl.includes('fix') ? 'fix' : fl.includes('daily') ? 'daily' : '');
-                        return { category: cat, pagarAmount: amt, pagarType: type };
-                    }
-                }
-            } catch (e) { }
-            return null;
+            const snap = snapshot || await buildKhataSnapshot();
+            return snap.masterByName.get(nameLower) || null;
         }
 
-        async function syncAllKhataData() {
-            try {
-                const { allWorkers, opWorkers, fixWorkers, pasarvoWorkers } = await getKhataMasterWorkers();
-                allKhataWorkers = allWorkers;
-                opKhataWorkers = opWorkers;
-                fixKhataWorkers = fixWorkers;
-                pasarvoKhataWorkers = pasarvoWorkers || [];
+        let _khataSyncedOnce = false;
+        let _khataSyncPromise = null;
 
-                const fixWorkerSet = new Set(fixWorkers.map(w => w.toLowerCase()));
-                const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
-                const allKarigarSet = new Set(allWorkers.map(w => w.toLowerCase()));
+        async function syncAllKhataData(force = false) {
+            if (!force && _khataSyncedOnce) return;
+            if (_khataSyncPromise) return _khataSyncPromise;
+            _khataSyncPromise = (async () => {
+                try {
+                    const [{ allWorkers, opWorkers, fixWorkers, pasarvoWorkers }, snapshot] = await Promise.all([
+                        getKhataMasterWorkers(),
+                        buildKhataSnapshot()
+                    ]);
+                    allKhataWorkers = allWorkers;
+                    opKhataWorkers = opWorkers;
+                    fixKhataWorkers = fixWorkers;
+                    pasarvoKhataWorkers = pasarvoWorkers || [];
 
-                // 1. Move or clean up mismatched, rokadi, pasarvo, or mending workers in existing slips:
-                // Operator Slips: clear if moved to Fix Pagar, is a Rokadi/Pasarvo/Mending Karigar, or no longer a Factory Karigar
-                opSlipsData.forEach(slip => {
-                    if (slip.name && !slip.name.startsWith('Operator #')) {
-                        const norm = slip.name.trim().toLowerCase();
-                        if (isRokadi(slip.name) || isPasarvo(slip.name) || isMendingNoSlip(slip.name) || fixWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
-                            // Rokadi, Pasarvo, Mending, or moved to Fix, or not a Factory Karigar -> Clear Operator slip
-                            slip.name = '';
-                            slip.duties = [];
-                        }
-                    }
-                });
+                    renderPagarBalanceBanner(snapshot.rojmelBalance);
 
-                // Fix Slips: clear if moved to Daily Pagar, is a Rokadi/Pasarvo/Mending Karigar, or no longer a Factory Karigar
-                fixSlipsData.forEach(slip => {
-                    if (slip.name && !slip.name.startsWith('Fix Worker #')) {
-                        const norm = slip.name.trim().toLowerCase();
-                        if (isRokadi(slip.name) || isPasarvo(slip.name) || isMendingNoSlip(slip.name) || opWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
-                            // Rokadi, Pasarvo, Mending, or moved to Daily, or not a Factory Karigar -> Clear Fix slip
-                            slip.name = '';
-                            slip.salary = 0;
-                            slip.duties = [];
-                        }
-                    }
-                });
+                    const fixWorkerSet = new Set(fixWorkers.map(w => w.toLowerCase()));
+                    const opWorkerSet = new Set(opWorkers.map(w => w.toLowerCase()));
+                    const allKarigarSet = new Set(allWorkers.map(w => w.toLowerCase()));
 
-                // 2. Auto-assign unassigned fixWorkers to fixSlipsData
-                for (const workerName of fixWorkers) {
-                    const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
-                    if (!exists) {
-                        const emptySlot = fixSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Fix Worker #'));
-                        if (emptySlot) {
-                            emptySlot.name = workerName;
-                        }
-                    }
-                }
-
-                // 3. Auto-assign unassigned opWorkers to opSlipsData
-                for (const workerName of opWorkers) {
-                    const exists = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
-                    if (!exists) {
-                        const emptySlot = opSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Operator #'));
-                        if (emptySlot) {
-                            emptySlot.name = workerName;
-                        }
-                    }
-                }
-
-                // 4. Sync upad & master info for Op Slips (MERGING to preserve any manual upad)
-                for (let i = 0; i < opSlipsData.length; i++) {
-                    if (opSlipsData[i].name && !opSlipsData[i].name.startsWith('Operator #')) {
-                        const khataUpad = await fetchWorkerUpadFromKhata(opSlipsData[i].name);
-                        opSlipsData[i].upad = mergeUpadLists(opSlipsData[i].upad, khataUpad);
-                    }
-                }
-
-                // 5. Sync upad & master info (Category & Salary) for Fix Slips (MERGING upad)
-                for (let i = 0; i < fixSlipsData.length; i++) {
-                    if (fixSlipsData[i].name && !fixSlipsData[i].name.startsWith('Fix Worker #')) {
-                        const mInfo = await fetchWorkerMasterFromKhata(fixSlipsData[i].name);
-                        if (mInfo) {
-                            if (mInfo.category) fixSlipsData[i].category = mInfo.category;
-                            // Only set salary from master if the user has NOT entered a salary yet (i.e., salary is 0 or missing)
-                            if (mInfo.pagarAmount && !(parseFloat(fixSlipsData[i].salary) > 0)) {
-                                fixSlipsData[i].salary = parseFloat(mInfo.pagarAmount) || 0;
+                    // 1. Move or clean up mismatched, rokadi, pasarvo, or mending workers in existing slips:
+                    opSlipsData.forEach(slip => {
+                        if (slip.name && !slip.name.startsWith('Operator #')) {
+                            const norm = slip.name.trim().toLowerCase();
+                            if (isRokadi(slip.name) || isPasarvo(slip.name) || isMendingNoSlip(slip.name) || fixWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                                slip.name = '';
+                                slip.duties = [];
                             }
                         }
-                        const khataUpad = await fetchWorkerUpadFromKhata(fixSlipsData[i].name);
-                        fixSlipsData[i].upad = mergeUpadLists(fixSlipsData[i].upad, khataUpad);
+                    });
+
+                    fixSlipsData.forEach(slip => {
+                        if (slip.name && !slip.name.startsWith('Fix Worker #')) {
+                            const norm = slip.name.trim().toLowerCase();
+                            if (isRokadi(slip.name) || isPasarvo(slip.name) || isMendingNoSlip(slip.name) || opWorkerSet.has(norm) || !allKarigarSet.has(norm)) {
+                                slip.name = '';
+                                slip.salary = 0;
+                                slip.duties = [];
+                            }
+                        }
+                    });
+
+                    // 2. Auto-assign unassigned fixWorkers to fixSlipsData
+                    for (const workerName of fixWorkers) {
+                        const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
+                        if (!exists) {
+                            const emptySlot = fixSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Fix Worker #'));
+                            if (emptySlot) {
+                                emptySlot.name = workerName;
+                            }
+                        }
                     }
-                }
-                // NOTE: do NOT call saveStorage() here — that would broadcast back to this tab and cause an infinite loop
-            } catch (e) { }
+
+                    // 3. Auto-assign unassigned opWorkers to opSlipsData
+                    for (const workerName of opWorkers) {
+                        const exists = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
+                        if (!exists) {
+                            const emptySlot = opSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Operator #'));
+                            if (emptySlot) {
+                                emptySlot.name = workerName;
+                            }
+                        }
+                    }
+
+                    // 4. Sync upad for Op Slips using in-memory snapshot map
+                    for (let i = 0; i < opSlipsData.length; i++) {
+                        if (opSlipsData[i].name && !opSlipsData[i].name.startsWith('Operator #')) {
+                            const nl = opSlipsData[i].name.trim().toLowerCase();
+                            const khataUpad = (snapshot.upadByWorker.get(nl) || []).map(x => ({ ...x }));
+                            opSlipsData[i].upad = mergeUpadLists(opSlipsData[i].upad, khataUpad);
+                        }
+                    }
+
+                    // 5. Sync upad & master info (Category & Salary) for Fix Slips using in-memory snapshot map
+                    for (let i = 0; i < fixSlipsData.length; i++) {
+                        if (fixSlipsData[i].name && !fixSlipsData[i].name.startsWith('Fix Worker #')) {
+                            const nl = fixSlipsData[i].name.trim().toLowerCase();
+                            const mInfo = snapshot.masterByName.get(nl) || null;
+                            if (mInfo) {
+                                if (mInfo.category) fixSlipsData[i].category = mInfo.category;
+                                if (mInfo.pagarAmount && !(parseFloat(fixSlipsData[i].salary) > 0)) {
+                                    fixSlipsData[i].salary = parseFloat(mInfo.pagarAmount) || 0;
+                                }
+                            }
+                            const khataUpad = (snapshot.upadByWorker.get(nl) || []).map(x => ({ ...x }));
+                            fixSlipsData[i].upad = mergeUpadLists(fixSlipsData[i].upad, khataUpad);
+                        }
+                    }
+                    _khataSyncedOnce = true;
+                } catch (e) { }
+                finally { _khataSyncPromise = null; }
+            })();
+            return _khataSyncPromise;
         }
 
         // ── TAB SWITCHING ──
         async function switchTab(tabKey) {
             currentTab = tabKey;
-            await syncAllKhataData();
+            if (!_khataSyncedOnce) await syncAllKhataData(false);
             ['viewRates', 'viewOpSlips', 'viewOpTotal', 'viewFixTotal', 'viewFixSlips', 'viewPasarvano'].forEach(id => document.getElementById(id).style.display = 'none');
             ['tabSetRate', 'tabOpSlip', 'tabOpTotal', 'tabFixTotal', 'tabFixSlip', 'tabPasarvano'].forEach(id => document.getElementById(id).classList.remove('active'));
             if (tabKey === 'rates') { document.getElementById('viewRates').style.display = 'block'; document.getElementById('tabSetRate').classList.add('active'); renderRatesTable(); }
@@ -3109,13 +3259,11 @@
 
         // ── INIT ──
         (async function init() {
-            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
-                await window.AppAPI.ready();
-            }
+            // Instant local-first render (never block initial paint on cloud health/sync)
             renderAuthHeader();
             await renderPagarYearSelect();
             await loadLocalStorageState();
-            await syncAllKhataData();
+            await syncAllKhataData(true);
             await switchTab('rates');
 
             let _pendingPagarSync = false;
@@ -3130,7 +3278,7 @@
                 _pendingPagarSync = false;
                 phData = null;
                 await loadLocalStorageState();
-                await syncAllKhataData();
+                await syncAllKhataData(true);
                 if (currentTab === 'rates') renderRatesTable();
                 else if (currentTab === 'op_slips') renderOpSlips();
                 else if (currentTab === 'fix_slips') renderFixSlips();
@@ -3149,6 +3297,10 @@
                 window.AppAPI.onSync(async () => {
                     await applyPagarSync();
                 });
+            }
+
+            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
+                window.AppAPI.ready().then(() => applyPagarSync()).catch(() => { });
             }
         })();
     </script>

@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.9"></script>
+    <script src="api.js?v=4.0"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -2750,9 +2750,11 @@
                     })
                     .sort();
 
-                for (const dateStr of pastDayKeys) {
-                    const v = await storageGet('khata:day:' + dateStr);
+                const rawList = await Promise.all(pastDayKeys.map(dateStr => storageGet('khata:day:' + dateStr).catch(() => null)));
+                for (let idx = 0; idx < pastDayKeys.length; idx++) {
+                    const v = rawList[idx];
                     if (!v) continue;
+                    const dateStr = pastDayKeys[idx];
                     const p = JSON.parse(v);
                     const incArr = p.income || [], expArr = p.expense || [];
                     if (incArr.length > 0 || expArr.length > 0) {
@@ -2766,8 +2768,9 @@
             } catch (e) { }
 
             if (hasAnyData && lastDateStr) {
-                const [y, m, d] = lastDateStr.split('-');
-                const formattedDate = `${d}/${m}/${String(y).slice(-2)}`;
+                const SHORT_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'];
+                const [y, m, d] = lastDateStr.split('-').map(Number);
+                const formattedDate = `${d} ${SHORT_MON[m - 1] || m} ${y}`;
                 prevNetCarry = { amount: cumulativeNet, fromDate: formattedDate };
             }
         }
@@ -5198,13 +5201,9 @@
 
         /* ── INIT ── */
         (async function init() {
-            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
-                setStatus('Connecting & syncing data...', false);
-                await window.AppAPI.ready();
-                setStatus('', false);
-            }
+            // Instant local-first render without blocking on cloud health/sync
             renderAuthHeader();
-            const yInfo = await getActiveYearInfo();
+            await getActiveYearInfo();
             
             // Prefer remembered date if user was working on a specific date, else today
             let remembered = null;
@@ -5215,9 +5214,6 @@
                 currentDate = new Date();
             }
 
-            if (!yInfo || !yInfo.startDate || !yInfo.endDate) {
-                setTimeout(() => openYearModal(true), 150);
-            }
             updateHeaderYearBadge();
             await loadCategories(); await loadMasters(); await loadWorkers(); await loadMasterEntries(); await cleanupWorkerList();
             renderDateBar(); await loadDay(); await loadPrevNet();
@@ -5231,6 +5227,23 @@
                         await applyBackgroundSync();
                     }
                 });
+            }
+
+            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
+                window.AppAPI.ready().then(async () => {
+                    activeYearRecord = null;
+                    const yInfoAfter = await getActiveYearInfo();
+                    updateHeaderYearBadge();
+                    if (!yInfoAfter || !yInfoAfter.startDate || !yInfoAfter.endDate) {
+                        setTimeout(() => openYearModal(true), 150);
+                    }
+                    await applyBackgroundSync();
+                }).catch(() => { });
+            } else {
+                const yInfoLocal = await getActiveYearInfo();
+                if (!yInfoLocal || !yInfoLocal.startDate || !yInfoLocal.endDate) {
+                    setTimeout(() => openYearModal(true), 150);
+                }
             }
         })();
     </script>

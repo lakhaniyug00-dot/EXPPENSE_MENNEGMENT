@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=3.9"></script>
+    <script src="api.js?v=4.0"></script>
     <style>
         :root {
             --bg: #F5F3EE;
@@ -1573,7 +1573,7 @@
             return null;
         }
 
-        async function loadManualEntries(accId, accName) {
+        async function loadManualEntries(accId, accName, cachedRange = undefined) {
             let entries = [];
             try { const v = await storageGet('khata:acc:' + accId); if (v) entries = entries.concat(JSON.parse(v) || []); } catch (e) { }
             if (accName) {
@@ -1592,7 +1592,7 @@
                     } catch (e) { }
                 }
             }
-            const range = await getActiveDateRange();
+            const range = cachedRange !== undefined ? cachedRange : await getActiveDateRange();
             if (range) {
                 entries = entries.filter(e => !e.date || (e.date >= range.start && e.date <= range.end));
             }
@@ -1600,8 +1600,8 @@
         }
         async function saveManualEntries(accId, entries) { await storageSet('khata:acc:' + accId, JSON.stringify(entries)); }
 
-        async function getDailyEntries(accountName, cachedDayMap = null) {
-            const range = await getActiveDateRange();
+        async function getDailyEntries(accountName, cachedDayMap = null, cachedRange = undefined) {
+            const range = cachedRange !== undefined ? cachedRange : await getActiveDateRange();
             const target = (accountName || '').trim().toLowerCase();
             let entries = [];
 
@@ -1746,8 +1746,10 @@
                     grid.innerHTML = '<div class="loading-placeholder" style="text-align:center;color:var(--ink-faint);padding:40px;font-style:italic">Loading…</div>';
                 }
 
-                // Preload daily entries map once in parallel for fast rendering
+                // Preload range + daily entries map once in parallel for fast O(N) rendering
+                const range = await getActiveDateRange();
                 const dayMap = new Map();
+                const dailyTotalsByName = new Map();
                 try {
                     const keys = await storageList();
                     const dayKeys = keys.filter(k => k && k.startsWith('khata:day:'));
@@ -1759,6 +1761,25 @@
                     }));
                 } catch (err) { }
 
+                dayMap.forEach((p, key) => {
+                    const dateStr = key.replace('khata:day:', '');
+                    if (range && (dateStr < range.start || dateStr > range.end)) return;
+                    (p.income || []).forEach(e => {
+                        const nm = (e.name || '').trim().toLowerCase();
+                        if (!nm) return;
+                        let tot = dailyTotalsByName.get(nm);
+                        if (!tot) { tot = { aavak: 0, javak: 0 }; dailyTotalsByName.set(nm, tot); }
+                        tot.aavak += Number(e.amount || 0);
+                    });
+                    (p.expense || []).forEach(e => {
+                        const nm = (e.name || '').trim().toLowerCase();
+                        if (!nm) return;
+                        let tot = dailyTotalsByName.get(nm);
+                        if (!tot) { tot = { aavak: 0, javak: 0 }; dailyTotalsByName.set(nm, tot); }
+                        tot.javak += Number(e.amount || 0);
+                    });
+                });
+
                 const allAccounts = await getAllKhataNames(dayMap);
                 if (!allAccounts.length) {
                     if (!grid.children.length || grid.children[0].classList.contains('loading-placeholder')) {
@@ -1767,12 +1788,14 @@
                     return;
                 }
 
-                // Load summaries for all accounts using the preloaded dayMap
-                const summaries = [];
-                for (const acc of allAccounts) {
-                    const sum = await getAccountSummary(acc, null, null, dayMap);
-                    summaries.push({ acc, ...sum });
-                }
+                // Load manual entries for all accounts in parallel using single-pass daily totals
+                const summaries = await Promise.all(allAccounts.map(async acc => {
+                    const manual = await loadManualEntries(acc.id, acc.name, range);
+                    const dTot = dailyTotalsByName.get(acc.name.trim().toLowerCase()) || { aavak: 0, javak: 0 };
+                    const aavak = dTot.aavak + manual.reduce((s, e) => s + (e.aavak || 0), 0);
+                    const javak = dTot.javak + manual.reduce((s, e) => s + (e.javak || 0), 0);
+                    return { acc, aavak, javak, net: aavak - javak };
+                }));
 
                 // Show every account together in one list — sorted alphabetically
                 summaries.sort((a, b) => a.acc.name.localeCompare(b.acc.name));
@@ -3145,9 +3168,7 @@
 
         // ── INIT ──
         (async () => {
-            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
-                await window.AppAPI.ready();
-            }
+            // Instant local-first render without waiting on cloud health/sync
             renderAuthHeader();
             await getActiveYear();
             updateHeaderYearBadge();
@@ -3208,6 +3229,10 @@
                 window.AppAPI.onSync(async () => {
                     await applyKhataBackgroundSync();
                 });
+            }
+
+            if (window.AppAPI && typeof window.AppAPI.ready === 'function') {
+                window.AppAPI.ready().then(() => applyKhataBackgroundSync()).catch(() => { });
             }
         })();
 
