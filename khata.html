@@ -1806,8 +1806,94 @@
             return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
         }
 
-        async function getAccountTags(accName) {
-            let category = '', master = '', fixedLabel = '', pagarAmount = '';
+        function getRateAsOfDate(history, dateStr, fallbackSalary) {
+            if (!Array.isArray(history) || !history.length) return Number(fallbackSalary) || 0;
+            const sorted = [...history].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || '')));
+            let chosen = Number(sorted[0].amount) || Number(fallbackSalary) || 0;
+            for (const entry of sorted) {
+                if (!entry.fromDate || entry.fromDate <= dateStr) {
+                    chosen = Number(entry.amount) || chosen;
+                }
+            }
+            return chosen;
+        }
+
+        function _dayDiffInclusive(sStr, eStr) {
+            const [sy, sm, sd] = sStr.split('-').map(Number);
+            const [ey, em, ed] = eStr.split('-').map(Number);
+            const ms = Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd);
+            return Math.floor(ms / 86400000) + 1;
+        }
+
+        function resolveKhataFixPagarPeriod(pagarHistory, fallbackAmt, fromVal, toVal, yInfo) {
+            const hist = Array.isArray(pagarHistory) ? [...pagarHistory].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || ''))) : [];
+            const fallbackSal = Number(fallbackAmt) || 0;
+            if (!hist.length) {
+                if (fromVal && toVal) {
+                    const pStart = fromVal <= toVal ? fromVal : toVal;
+                    const pEnd = fromVal <= toVal ? toVal : fromVal;
+                    const spanDays = _dayDiffInclusive(pStart, pEnd);
+                    return { salary: fallbackSal, salaryDisplay: fallbackSal ? rupee(fallbackSal) : '', periodDays: spanDays, periodPay: Math.round((fallbackSal / 30) * spanDays), ratesUsed: fallbackSal ? [fallbackSal] : [] };
+                }
+                return { salary: fallbackSal, salaryDisplay: fallbackSal ? rupee(fallbackSal) : '', periodDays: 0, periodPay: 0, ratesUsed: fallbackSal ? [fallbackSal] : [] };
+            }
+
+            if (!fromVal && !toVal) {
+                const asOf = (yInfo && yInfo.isCompleted && yInfo.endDate) ? yInfo.endDate : '9999-12-31';
+                const sal = getRateAsOfDate(hist, asOf, fallbackSal);
+                return { salary: sal, salaryDisplay: rupee(sal), periodDays: 0, periodPay: 0, ratesUsed: [sal] };
+            }
+
+            let pStart = fromVal || ((yInfo && yInfo.startDate && yInfo.startDate < toVal) ? yInfo.startDate : '1970-01-01');
+            let pEnd = toVal || ((yInfo && yInfo.endDate && yInfo.endDate >= pStart) ? yInfo.endDate : '9999-12-31');
+            if (pEnd < pStart) { const tmp = pStart; pStart = pEnd; pEnd = tmp; }
+
+            // Same boundary rule as Pagar Book: 6 months -> today stays on old rate
+            const effectiveHist = hist.filter(h => !(h.fromDate && pStart < h.fromDate && pEnd === h.fromDate));
+            const useHist = effectiveHist.length ? effectiveHist : hist;
+
+            const changesInside = useHist.filter(h => h.fromDate && h.fromDate > pStart && h.fromDate <= pEnd);
+            if (changesInside.length === 0) {
+                const sal = getRateAsOfDate(useHist, pEnd, fallbackSal);
+                const spanDays = (fromVal && toVal) ? _dayDiffInclusive(pStart, pEnd) : 0;
+                const periodPay = spanDays > 0 ? Math.round((sal / 30) * spanDays) : 0;
+                return { salary: sal, salaryDisplay: rupee(sal), periodDays: spanDays, periodPay, ratesUsed: [sal] };
+            }
+
+            const splitPoints = [pStart, ...changesInside.map(c => c.fromDate)];
+            let totalCalDays = 0;
+            let totalPayRaw = 0;
+            const ratesUsed = [];
+
+            for (let idx = 0; idx < splitPoints.length; idx++) {
+                const segStart = splitPoints[idx];
+                let segEnd = pEnd;
+                if (idx + 1 < splitPoints.length) {
+                    const [ny, nm, nd] = splitPoints[idx + 1].split('-').map(Number);
+                    const prev = new Date(Date.UTC(ny, nm - 1, nd - 1));
+                    segEnd = prev.toISOString().slice(0, 10);
+                }
+                if (segEnd < segStart) continue;
+                const segDays = _dayDiffInclusive(segStart, segEnd);
+                const r = getRateAsOfDate(useHist, segStart, fallbackSal);
+                totalCalDays += segDays;
+                totalPayRaw += segDays * (r / 30);
+                if (!ratesUsed.length || ratesUsed[ratesUsed.length - 1] !== r) ratesUsed.push(r);
+            }
+
+            const latestSal = ratesUsed[ratesUsed.length - 1] || fallbackSal;
+            const salaryDisplay = ratesUsed.length > 1 ? ratesUsed.map(r => rupee(r)).join(' → ') : rupee(latestSal);
+            return {
+                salary: latestSal,
+                salaryDisplay,
+                periodDays: (fromVal && toVal) ? totalCalDays : 0,
+                periodPay: (fromVal && toVal) ? Math.round(totalPayRaw) : 0,
+                ratesUsed
+            };
+        }
+
+        async function getAccountTags(accName, fromVal = '', toVal = '') {
+            let category = '', master = '', fixedLabel = '', pagarAmount = '', pagarHistory = [];
             const targetLower = (accName || '').trim().toLowerCase();
             const me = masterEntries.find(m => m.name && m.name.trim().toLowerCase() === targetLower);
             if (me) {
@@ -1818,6 +1904,7 @@
                 else if (me.pagarType === 'daily') fixedLabel = 'Daily Pagar';
                 if (me.pagarAmount) pagarAmount = me.pagarAmount;
                 else if (me.amount) pagarAmount = me.amount;
+                if (Array.isArray(me.pagarHistory)) pagarHistory = me.pagarHistory;
             }
             try {
                 const daily = await getDailyEntries(accName);
@@ -1831,7 +1918,14 @@
                     }
                 }
             } catch (e) { }
-            return { category, master, fixedLabel, pagarAmount };
+
+            const yInfo = await getActiveYearInfo();
+            const isFix = (fixedLabel && fixedLabel.toLowerCase().includes('fix')) || (me && me.pagarType === 'fix');
+            const periodInfo = (isFix && (pagarAmount || pagarHistory.length))
+                ? resolveKhataFixPagarPeriod(pagarHistory, pagarAmount, fromVal, toVal, yInfo)
+                : null;
+
+            return { category, master, fixedLabel, pagarAmount, pagarHistory, periodInfo };
         }
 
         // --- Anti-blink guards for renderAccountsList ---
@@ -1949,37 +2043,56 @@
             }
         }
 
+        async function renderDetailTags(accName, fromVal = '', toVal = '') {
+            const tagsEl = $('detailTags');
+            if (!tagsEl) return;
+            tagsEl.innerHTML = '';
+            const tags = await getAccountTags(accName, fromVal, toVal);
+            if (tags.category) {
+                const t = document.createElement('span');
+                t.textContent = tags.category;
+                t.style.cssText = 'font-size:11px;font-weight:700;background:var(--rust-bg);color:var(--rust);padding:3px 9px;border-radius:20px;white-space:nowrap;';
+                tagsEl.appendChild(t);
+            }
+            if (tags.master) {
+                const t = document.createElement('span');
+                t.textContent = tags.master;
+                t.style.cssText = 'font-size:11px;font-weight:700;background:var(--gold-bg);color:var(--gold);padding:3px 9px;border-radius:20px;white-space:nowrap;';
+                tagsEl.appendChild(t);
+            }
+            if (tags.fixedLabel) {
+                const t = document.createElement('span');
+                const salLabel = (tags.periodInfo && tags.periodInfo.salaryDisplay)
+                    ? tags.periodInfo.salaryDisplay
+                    : (tags.pagarAmount ? rupee(Number(tags.pagarAmount)) : '');
+                t.textContent = salLabel ? `${tags.fixedLabel}: ${salLabel}` : tags.fixedLabel;
+                t.style.cssText = 'font-size:11px;font-weight:700;background:#E8F5E9;color:#2E7D32;padding:3px 9px;border-radius:20px;white-space:nowrap;border:1px solid #A5D6A7;';
+                tagsEl.appendChild(t);
+            }
+            if (tags.periodInfo && tags.periodInfo.periodDays > 0 && tags.periodInfo.periodPay > 0) {
+                const p = document.createElement('span');
+                p.textContent = `💼 ${tags.periodInfo.periodDays}d Pagar: ${rupee(tags.periodInfo.periodPay)}`;
+                p.title = 'Calculated Fix Pagar for selected filter dates (uses old rate before change date and new rate from change date onward)';
+                p.style.cssText = 'font-size:11px;font-weight:700;background:#ECEAF8;color:#5B4FA8;padding:3px 9px;border-radius:20px;white-space:nowrap;border:1px solid #C4BFEA;';
+                tagsEl.appendChild(p);
+            } else if (tags.pagarHistory && tags.pagarHistory.length > 1) {
+                const latestChange = [...tags.pagarHistory].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || ''))).pop();
+                if (latestChange && latestChange.fromDate && latestChange.fromDate !== '0000-01-01') {
+                    const [cy, cm, cd] = latestChange.fromDate.split('-');
+                    const hTag = document.createElement('span');
+                    hTag.textContent = `📅 New ${rupee(latestChange.amount)} from ${cd}/${cm}/${String(cy).slice(-2)}`;
+                    hTag.style.cssText = 'font-size:11px;font-weight:700;background:#FFF8E1;color:#8D6E00;padding:3px 9px;border-radius:20px;white-space:nowrap;border:1px solid #FFE082;';
+                    tagsEl.appendChild(hTag);
+                }
+            }
+        }
+
         async function openDetail(acc) {
             currentAccount = acc;
             $('accountsView').classList.add('hidden');
             $('detailView').classList.add('active');
             $('reportBtn').style.display = 'none';
             $('detailName').textContent = acc.name;
-            const tagsEl = $('detailTags');
-            if (tagsEl) {
-                tagsEl.innerHTML = '';
-                const tags = await getAccountTags(acc.name);
-                if (tags.category) {
-                    const t = document.createElement('span');
-                    t.textContent = tags.category;
-                    t.style.cssText = 'font-size:11px;font-weight:700;background:var(--rust-bg);color:var(--rust);padding:3px 9px;border-radius:20px;white-space:nowrap;';
-                    tagsEl.appendChild(t);
-                }
-                if (tags.master) {
-                    const t = document.createElement('span');
-                    t.textContent = tags.master;
-                    t.style.cssText = 'font-size:11px;font-weight:700;background:var(--gold-bg);color:var(--gold);padding:3px 9px;border-radius:20px;white-space:nowrap;';
-                    tagsEl.appendChild(t);
-                }
-                if (tags.fixedLabel) {
-                    const t = document.createElement('span');
-                    t.textContent = tags.pagarAmount
-                        ? `${tags.fixedLabel}: ${rupee(Number(tags.pagarAmount))}`
-                        : tags.fixedLabel;
-                    t.style.cssText = 'font-size:11px;font-weight:700;background:#E8F5E9;color:#2E7D32;padding:3px 9px;border-radius:20px;white-space:nowrap;border:1px solid #A5D6A7;';
-                    tagsEl.appendChild(t);
-                }
-            }
             renderLedger();
         }
 
@@ -2023,13 +2136,14 @@
 
         async function renderLedger() {
             if (!currentAccount) return;
+            const fromVal = $('filterFrom').value; // 'YYYY-MM-DD' or ''
+            const toVal = $('filterTo').value;
+            await renderDetailTags(currentAccount.name, fromVal, toVal);
             const manual = await loadManualEntries(currentAccount.id, currentAccount.name);
             const daily = await getDailyEntries(currentAccount.name);
             const all = [...daily, ...manual].sort((a, b) => a.date.localeCompare(b.date));
 
             // ── DATE FILTER ──
-            const fromVal = $('filterFrom').value; // 'YYYY-MM-DD' or ''
-            const toVal = $('filterTo').value;
             const isFiltered = fromVal || toVal;
 
             function inRange(dateStr) {
