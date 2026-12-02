@@ -2279,6 +2279,13 @@
             return chosen;
         }
 
+        function _dayDiffInclusive(sStr, eStr) {
+            const [sy, sm, sd] = sStr.split('-').map(Number);
+            const [ey, em, ed] = eStr.split('-').map(Number);
+            const ms = Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd);
+            return Math.floor(ms / 86400000) + 1;
+        }
+
         function resolveFixSalaryForPeriod(slip, filter, days) {
             const hist = Array.isArray(slip.salaryHistory) ? [...slip.salaryHistory].sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || ''))) : [];
             const fallbackSal = Number(slip.salary) || 0;
@@ -2293,48 +2300,51 @@
             let pEnd = normalizeToDateString(filter && filter.to);
 
             if (!pStart && !pEnd) {
-                if (yInfo && yInfo.isCompleted && yInfo.endDate) {
-                    const sal = getRateAsOfDate(hist, yInfo.endDate, fallbackSal);
-                    return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
-                }
-                const now = new Date();
-                const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-                const latestChange = hist[hist.length - 1];
-                if (hist.length > 1 && latestChange && latestChange.fromDate && latestChange.fromDate.startsWith(curYm)) {
-                    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-                    pStart = `${curYm}-01`;
-                    pEnd = `${curYm}-${String(lastDay).padStart(2, '0')}`;
-                } else {
-                    const sal = getRateAsOfDate(hist, '9999-12-31', fallbackSal);
-                    return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
-                }
-            } else {
-                if (!pStart) pStart = (yInfo && yInfo.startDate) ? yInfo.startDate : `${pEnd.slice(0, 7)}-01`;
-                if (!pEnd) pEnd = (yInfo && yInfo.endDate) ? yInfo.endDate : pStart;
+                const asOf = (yInfo && yInfo.isCompleted && yInfo.endDate) ? yInfo.endDate : '9999-12-31';
+                const sal = getRateAsOfDate(hist, asOf, fallbackSal);
+                return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
             }
 
+            if (!pStart) pStart = (yInfo && yInfo.startDate && yInfo.startDate < pEnd) ? yInfo.startDate : '1970-01-01';
+            if (!pEnd) pEnd = (yInfo && yInfo.endDate && yInfo.endDate >= pStart) ? yInfo.endDate : '9999-12-31';
             if (pEnd < pStart) { const tmp = pStart; pStart = pEnd; pEnd = tmp; }
 
-            // Compute exact day-by-day rate across [pStart .. pEnd]
-            const [sy, sm, sd] = pStart.split('-').map(Number);
-            const [ey, em, ed] = pEnd.split('-').map(Number);
-            const cur = new Date(sy, sm - 1, sd);
-            const end = new Date(ey, em - 1, ed);
+            // If filter starts before a salary change and ends ON that change date (e.g. 6 months ago -> today),
+            // treat the entire prior period [pStart..pEnd] as before the new change.
+            const effectiveHist = hist.filter(h => !(h.fromDate && pStart < h.fromDate && pEnd === h.fromDate));
+            const useHist = effectiveHist.length ? effectiveHist : hist;
+
+            // If single rate covers the whole range (no change inside (pStart, pEnd])
+            const changesInside = useHist.filter(h => h.fromDate && h.fromDate > pStart && h.fromDate <= pEnd);
+            if (changesInside.length === 0) {
+                const sal = getRateAsOfDate(useHist, pEnd, fallbackSal);
+                return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
+            }
+
+            // Arithmetic O(K) segment aggregation across any date span (no 370-day cap)
+            const splitPoints = [pStart, ...changesInside.map(c => c.fromDate)];
             let totalCalDays = 0;
             let weightedDailySum = 0;
             const ratesUsed = [];
 
-            while (cur <= end && totalCalDays < 370) {
-                const ds = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-                const r = getRateAsOfDate(hist, ds, fallbackSal);
-                weightedDailySum += (r / 30);
+            for (let idx = 0; idx < splitPoints.length; idx++) {
+                const segStart = splitPoints[idx];
+                let segEnd = pEnd;
+                if (idx + 1 < splitPoints.length) {
+                    const [ny, nm, nd] = splitPoints[idx + 1].split('-').map(Number);
+                    const prev = new Date(Date.UTC(ny, nm - 1, nd - 1));
+                    segEnd = prev.toISOString().slice(0, 10);
+                }
+                if (segEnd < segStart) continue;
+                const segDays = _dayDiffInclusive(segStart, segEnd);
+                const r = getRateAsOfDate(useHist, segStart, fallbackSal);
+                totalCalDays += segDays;
+                weightedDailySum += segDays * (r / 30);
                 if (!ratesUsed.length || ratesUsed[ratesUsed.length - 1] !== r) ratesUsed.push(r);
-                totalCalDays++;
-                cur.setDate(cur.getDate() + 1);
             }
 
             if (totalCalDays <= 0) {
-                const sal = getRateAsOfDate(hist, pEnd, fallbackSal);
+                const sal = getRateAsOfDate(useHist, pEnd, fallbackSal);
                 return { salary: sal, dailyRate: Math.round(sal / 30), basePay: Math.round((sal / 30) * days), salaryDisplay: `₹${sal}` };
             }
 

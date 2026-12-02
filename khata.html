@@ -3109,9 +3109,24 @@
 
             const pagarEffectiveDate = ($('expPagarDate') && $('expPagarDate').value) ? $('expPagarDate').value : toKey(new Date());
             const existingMaster = masterEntries.find(m => m && m.name && m.name.toLowerCase() === name.toLowerCase());
-            const oldPagarAmount = existingMaster ? String(existingMaster.pagarAmount || existingMaster.amount || '') : '';
-            const oldNum = parseFloat(oldPagarAmount) || 0;
+            let oldPagarAmount = existingMaster ? String(existingMaster.pagarAmount || existingMaster.amount || '') : '';
+            let oldNum = parseFloat(oldPagarAmount) || 0;
             const newNum = amount || 0;
+            if (oldNum === 0 && newNum > 0) {
+                try {
+                    const yInfoP = await getActiveYearInfo();
+                    const yIdP = (yInfoP && yInfoP.id) ? yInfoP.id : activeAccountingYear;
+                    const pRaw = await storageGet(`khata_pagar_data_${yIdP}`) || await storageGet('khata_pagar_data');
+                    if (pRaw) {
+                        const pd = JSON.parse(pRaw);
+                        const match = (pd.fixSlipsData || []).find(s => s && s.name && s.name.trim().toLowerCase() === name.toLowerCase());
+                        if (match && Number(match.salary) > 0 && Number(match.salary) !== newNum) {
+                            oldNum = Number(match.salary);
+                            oldPagarAmount = String(oldNum);
+                        }
+                    }
+                } catch (e) { }
+            }
             let pagarHistory = (existingMaster && Array.isArray(existingMaster.pagarHistory)) ? [...existingMaster.pagarHistory] : [];
             if (newNum > 0) {
                 if (pagarHistory.length === 0 && oldNum > 0 && oldNum !== newNum) {

@@ -5247,11 +5247,34 @@
             const pagarEffectiveDate = ($('expPagarDate') && $('expPagarDate').value) ? $('expPagarDate').value : toKey(currentDate);
             let oldPagarAmount = '';
             const existingIdx = masterEntries.findIndex(m => m.name && m.name.toLowerCase() === name.toLowerCase());
+
+            // Fallback: check Fix Pagar slip salary if Master didn't store the prior salary yet
+            async function findExistingSlipSalary(workerName) {
+                try {
+                    const yInfo = await getActiveYearInfo();
+                    const yId = (yInfo && yInfo.id) ? yInfo.id : activeAccountingYear;
+                    const pRaw = await storageGet(`khata_pagar_data_${yId}`) || await storageGet('khata_pagar_data');
+                    if (pRaw) {
+                        const pd = JSON.parse(pRaw);
+                        const match = (pd.fixSlipsData || []).find(s => s && s.name && s.name.trim().toLowerCase() === workerName.toLowerCase());
+                        if (match && Number(match.salary) > 0) return Number(match.salary);
+                    }
+                } catch (e) { }
+                return 0;
+            }
+
             if (existingIdx !== -1) {
                 const ex = masterEntries[existingIdx];
                 oldPagarAmount = String(ex.pagarAmount || ex.amount || '');
-                const oldNum = parseFloat(oldPagarAmount) || 0;
+                let oldNum = parseFloat(oldPagarAmount) || 0;
                 const newNum = parseFloat(pagarAmount) || 0;
+                if (oldNum === 0 && newNum > 0) {
+                    const slipOld = await findExistingSlipSalary(name);
+                    if (slipOld > 0 && slipOld !== newNum) {
+                        oldNum = slipOld;
+                        oldPagarAmount = String(slipOld);
+                    }
+                }
                 let history = Array.isArray(ex.pagarHistory) ? [...ex.pagarHistory] : [];
                 if (newNum > 0) {
                     if (history.length === 0 && oldNum > 0 && oldNum !== newNum) {
