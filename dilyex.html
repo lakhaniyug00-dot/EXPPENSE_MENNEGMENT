@@ -666,6 +666,7 @@
             color: var(--rust, #d9534f);
             font-weight: 700;
             font-size: 15px;
+
             padding: 2px 6px;
             border-radius: 4px;
             cursor: pointer;
@@ -1591,25 +1592,70 @@
         }
 
         @media print {
-            body * {
-                visibility: hidden;
+            body.printing-report > *:not(#reportOverlay) {
+                display: none !important;
             }
 
-            #reportOverlay,
-            #reportOverlay * {
-                visibility: visible;
+            html:has(body.printing-report),
+            body.printing-report {
+                height: auto !important;
+                min-height: 0 !important;
+                display: block !important;
+                overflow: visible !important;
+                background: #fff !important;
+                margin: 0 !important;
+                padding: 0 !important;
             }
 
-            #reportOverlay {
-                position: absolute;
-                inset: 0;
-                background: #fff;
+            body.printing-report #reportOverlay,
+            body.printing-report #reportOverlay.open {
+                display: block !important;
+                position: static !important;
+                inset: auto !important;
+                width: 100% !important;
+                height: auto !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                background: #fff !important;
+                overflow: visible !important;
             }
 
-            .rs-close,
-            .report-print-btn,
-            #repCatPills,
-            .rep-date-filter {
+            body.printing-report #reportOverlay .rs-modal {
+                display: block !important;
+                position: static !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                max-height: none !important;
+                height: auto !important;
+                overflow: visible !important;
+                border: none !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
+                padding: 8px 12px !important;
+                margin: 0 !important;
+                background: #fff !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            body.printing-report .report-table {
+                width: 100% !important;
+                page-break-inside: auto;
+            }
+
+            body.printing-report .report-table thead {
+                display: table-header-group;
+            }
+
+            body.printing-report .report-table tr {
+                page-break-inside: avoid;
+                break-inside: avoid;
+            }
+
+            body.printing-report .rs-close,
+            body.printing-report .report-print-btn,
+            body.printing-report #repCatPills,
+            body.printing-report .rep-date-filter {
                 display: none !important;
             }
         }
@@ -1798,7 +1844,8 @@
                 </button>
                 <div id="cloud-account-bar" class="no-print"
                     style="display:flex;align-items:center;gap:8px;margin-left:8px;">
-                    <div id="cloud-sync-badge" class="cloud-sync-badge" onclick="window.AppAPI && AppAPI.handleExcelClick()"
+                    <div id="cloud-sync-badge" class="cloud-sync-badge"
+                        onclick="window.AppAPI && AppAPI.handleExcelClick()"
                         title="Click to open Excel / download spreadsheet"
                         style="display:inline-flex;align-items:center;background:#f0fdf4;border:1px solid #bbf7d0;padding:6px 14px;border-radius:999px;color:#15803d;font-size:13.5px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;">
                         <span
@@ -1962,7 +2009,8 @@
                     <div class="add-new-panel" id="masterAddPanel">
                         <div class="add-new-label">Add a new Sub Category (સબ કેટેગરી)</div>
                         <div class="add-new-row">
-                            <input type="text" id="masterNewInput" placeholder="e.g. Electricity, Maintenance, Tea, Weaving…">
+                            <input type="text" id="masterNewInput"
+                                placeholder="e.g. Electricity, Maintenance, Tea, Weaving…">
                         </div>
                         <div id="masterListContainer"></div>
                     </div>
@@ -1982,8 +2030,11 @@
                         <input type="number" id="expPagarAmount" placeholder="Enter Pagar Amount (₹)" min="0"
                             style="width:100%;">
                         <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-                            <label for="expPagarDate" style="font-size:11px;font-weight:700;color:var(--ink-soft);white-space:nowrap;">📅 Effective From:</label>
-                            <input type="date" id="expPagarDate" title="નવો પગાર આ તારીખથી લાગુ પડશે (જૂની તારીખોમાં જૂનો પગાર રહેશે)"
+                            <label for="expPagarDate"
+                                style="font-size:11px;font-weight:700;color:var(--ink-soft);white-space:nowrap;">📅
+                                Effective From:</label>
+                            <input type="date" id="expPagarDate"
+                                title="નવો પગાર આ તારીખથી લાગુ પડશે (જૂની તારીખોમાં જૂનો પગાર રહેશે)"
                                 style="flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--paper-card);color:var(--ink);">
                         </div>
                     </div>
@@ -2464,7 +2515,7 @@
             try {
                 const v = await storageGet('khata:masters_map');
                 if (v) { mastersMap = JSON.parse(v) || {}; }
-            } catch (e) {}
+            } catch (e) { }
             // Migrate old flat list → seed Factory Karigar if not yet set
             try {
                 const old = await storageGet('khata:masters');
@@ -2475,7 +2526,7 @@
                             mastersMap['factory karigar'] = arr;
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
             // Defaults
             if (!mastersMap['factory karigar']) mastersMap['factory karigar'] = [];
             if (!mastersMap['factory expense']) mastersMap['factory expense'] = [];
@@ -2638,7 +2689,7 @@
                         if (changed) {
                             await storageSet(k, JSON.stringify(dObj));
                         }
-                    } catch (err) {}
+                    } catch (err) { }
                 }
             } catch (e) { }
 
@@ -2709,7 +2760,7 @@
                         if (changed) {
                             await storageSet(ak, JSON.stringify(entries));
                         }
-                    } catch (err) {}
+                    } catch (err) { }
                 }
             } catch (e) { }
 
@@ -5121,7 +5172,19 @@
         $('reportBtn').addEventListener('click', openReportModal);
         $('reportClose').addEventListener('click', closeReportModal);
         $('reportOverlay').addEventListener('click', e => { if (e.target === $('reportOverlay')) closeReportModal(); });
-        $('reportPrintBtn').addEventListener('click', () => window.print());
+        window.addEventListener('beforeprint', () => {
+            if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
+                document.body.classList.add('printing-report');
+            }
+        });
+        window.addEventListener('afterprint', () => {
+            document.body.classList.remove('printing-report');
+        });
+        $('reportPrintBtn').addEventListener('click', () => {
+            document.body.classList.add('printing-report');
+            window.print();
+            setTimeout(() => document.body.classList.remove('printing-report'), 500);
+        });
 
         /* ── CATEGORY PANELS ── */
         if ($('catPlusBtn')) $('catPlusBtn').addEventListener('click', async () => { togglePanel('catAddPanel', 'catPlusBtn'); await renderCatListContainer(); });
@@ -5424,7 +5487,7 @@
         $('prevDay').addEventListener('click', () => { const d = new Date(currentDate); d.setDate(d.getDate() - 1); goToDate(d); });
         $('nextDay').addEventListener('click', () => { const d = new Date(currentDate); d.setDate(d.getDate() + 1); goToDate(d); });
         $('datePicker').addEventListener('change', e => { if (e.target.value) goToDate(fromKey(e.target.value)); });
-        
+
         function openNativeDatePicker() {
             const picker = $('datePicker');
             picker.style.position = 'absolute'; picker.style.opacity = '0';
@@ -5449,7 +5512,7 @@
             // Instant local-first render without blocking on cloud health/sync
             renderAuthHeader();
             const yInfoInit = await getActiveYearInfo();
-            
+
             // Prefer remembered date if user was working on a specific date, else today
             let remembered = null;
             try { remembered = sessionStorage.getItem('rojmel_last_date'); } catch (e) { }

@@ -987,23 +987,71 @@
         }
 
         @media print {
-            body * {
-                visibility: hidden;
+            body.printing-report > *:not(#reportOverlay) {
+                display: none !important;
             }
 
-            #reportOverlay,
-            #reportOverlay * {
-                visibility: visible;
+            html:has(body.printing-report),
+            body.printing-report {
+                height: auto !important;
+                min-height: 0 !important;
+                display: block !important;
+                overflow: visible !important;
+                background: #fff !important;
+                margin: 0 !important;
+                padding: 0 !important;
             }
 
-            #reportOverlay {
-                position: absolute;
-                inset: 0;
-                background: #fff;
+            body.printing-report #reportOverlay,
+            body.printing-report #reportOverlay.open {
+                display: block !important;
+                position: static !important;
+                inset: auto !important;
+                width: 100% !important;
+                height: auto !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                background: #fff !important;
+                backdrop-filter: none !important;
+                overflow: visible !important;
             }
 
-            .rs-close,
-            .report-print-btn {
+            body.printing-report #reportOverlay .rs-modal {
+                display: block !important;
+                position: static !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                max-height: none !important;
+                height: auto !important;
+                overflow: visible !important;
+                border: none !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
+                padding: 8px 12px !important;
+                margin: 0 !important;
+                background: #fff !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            body.printing-report .report-table {
+                width: 100% !important;
+                page-break-inside: auto;
+            }
+
+            body.printing-report .report-table thead {
+                display: table-header-group;
+            }
+
+            body.printing-report .report-table tr {
+                page-break-inside: avoid;
+                break-inside: avoid;
+            }
+
+            body.printing-report .rs-close,
+            body.printing-report .report-print-btn,
+            body.printing-report #repCatPills,
+            body.printing-report .rep-date-filter {
                 display: none !important;
             }
         }
@@ -2581,7 +2629,19 @@
         $('reportBtn').addEventListener('click', openReportModal);
         $('reportClose').addEventListener('click', closeReportModal);
         $('reportOverlay').addEventListener('click', e => { if (e.target === $('reportOverlay')) closeReportModal(); });
-        $('reportPrintBtn').addEventListener('click', () => window.print());
+        window.addEventListener('beforeprint', () => {
+            if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
+                document.body.classList.add('printing-report');
+            }
+        });
+        window.addEventListener('afterprint', () => {
+            document.body.classList.remove('printing-report');
+        });
+        $('reportPrintBtn').addEventListener('click', () => {
+            document.body.classList.add('printing-report');
+            window.print();
+            setTimeout(() => document.body.classList.remove('printing-report'), 500);
+        });
 
         // ── MASTER & PAST INCOME logic ──
         let categories = ['Factory Karigar', 'Factory Expense'];
