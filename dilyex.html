@@ -3109,28 +3109,25 @@
                 inp.setSelectionRange(len, len);
             } catch (e) { }
 
-            let saveTimeout = null;
             inp.addEventListener('input', () => {
                 inp.style.width = Math.max(90, Math.min(280, (inp.value.length + 2) * 9)) + 'px';
-                item.name = inp.value;
-                clearTimeout(saveTimeout);
-                saveTimeout = setTimeout(async () => {
-                    await persistDayDataOnly();
-                }, 350);
             });
 
             let isCommitted = false;
             const commit = async () => {
-                clearTimeout(saveTimeout);
                 if (isCommitted) return;
                 isCommitted = true;
-                item.name = inp.value.trim() || orig;
+                const newName = inp.value.trim() || orig;
+                item.name = newName;
                 afterRender(); renderTotals(); await saveDay();
+                if (orig.trim() && newName.toLowerCase() !== orig.trim().toLowerCase() || (newName !== orig && orig.trim())) {
+                    await renameWorkerName(orig.trim(), newName);
+                }
             };
             inp.addEventListener('blur', commit);
             inp.addEventListener('keydown', e => {
                 if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
-                if (e.key === 'Escape') { clearTimeout(saveTimeout); item.name = orig; afterRender(); }
+                if (e.key === 'Escape') { isCommitted = true; item.name = orig; afterRender(); }
             });
         }
 
@@ -4334,40 +4331,163 @@
             setStatus(`Deleted "${targetName}" completely.`, false);
         }
 
-        /* ── RENAME WORKER ACROSS ALL STORAGE ── */
+        /* ── RENAME WORKER / ACCOUNT ACROSS ALL STORAGE ── */
         async function renameWorkerName(oldName, newName) {
+            oldName = (oldName || '').trim();
+            newName = (newName || '').trim();
             if (!oldName || !newName || oldName === newName) return;
             const oldLower = oldName.toLowerCase();
+            const newLower = newName.toLowerCase();
 
-            // 1. workers list
-            workers = workers.map(w => (w && w.toLowerCase() === oldLower) ? newName : w);
+            // 1. workers list (deduplicated)
+            let updatedWorkers = workers.map(w => (w && w.trim().toLowerCase() === oldLower) ? newName : w);
+            const seenW = new Set();
+            workers = updatedWorkers.filter(w => {
+                const wl = (w || '').trim().toLowerCase();
+                if (!wl || seenW.has(wl)) return false;
+                seenW.add(wl);
+                return true;
+            });
             await saveWorkers();
 
-            // 2. masterEntries
-            masterEntries.forEach(m => { if (m.name && m.name.toLowerCase() === oldLower) m.name = newName; });
+            // 2. masterEntries (update name and merge duplicate if target already exists)
+            let mergedMaster = [];
+            let existingTargetMaster = null;
+            masterEntries.forEach(m => {
+                if (!m || !m.name) return;
+                const ml = m.name.trim().toLowerCase();
+                if (ml === oldLower) m.name = newName;
+                if (m.name.trim().toLowerCase() === newLower) {
+                    if (!existingTargetMaster) {
+                        existingTargetMaster = m;
+                        mergedMaster.push(m);
+                    } else {
+                        if (!existingTargetMaster.category && m.category) existingTargetMaster.category = m.category;
+                        if (!existingTargetMaster.master && m.master) existingTargetMaster.master = m.master;
+                        if (!existingTargetMaster.pagarAmount && m.pagarAmount) existingTargetMaster.pagarAmount = m.pagarAmount;
+                        if ((!existingTargetMaster.pagarHistory || !existingTargetMaster.pagarHistory.length) && Array.isArray(m.pagarHistory)) {
+                            existingTargetMaster.pagarHistory = m.pagarHistory;
+                        }
+                    }
+                } else {
+                    mergedMaster.push(m);
+                }
+            });
+            masterEntries = mergedMaster;
             await saveMasterEntries();
 
-            // 3. khata:accounts
+            // 3. khata:accounts (rename existing account instead of creating a new Khata)
             try {
                 const accsRaw = await storageGet('khata:accounts');
                 if (accsRaw) {
                     let accs = JSON.parse(accsRaw) || [];
-                    accs.forEach(a => { if (a && a.name && a.name.toLowerCase() === oldLower) a.name = newName; });
+                    let targetAcc = accs.find(a => a && a.name && a.name.trim().toLowerCase() === newLower && a.name.trim().toLowerCase() !== oldLower);
+                    let oldAcc = accs.find(a => a && a.name && a.name.trim().toLowerCase() === oldLower);
+                    if (oldAcc && targetAcc && oldAcc.id !== targetAcc.id) {
+                        // Merge manual entries from oldAcc into targetAcc and remove duplicate account
+                        try {
+                            const oldEntriesRaw = await storageGet('khata:acc:' + oldAcc.id);
+                            const tgtEntriesRaw = await storageGet('khata:acc:' + targetAcc.id);
+                            const oldArr = oldEntriesRaw ? (JSON.parse(oldEntriesRaw) || []) : [];
+                            const tgtArr = tgtEntriesRaw ? (JSON.parse(tgtEntriesRaw) || []) : [];
+                            oldArr.forEach(e => { if (e && !tgtArr.some(t => t.id === e.id)) tgtArr.push(e); });
+                            if (oldArr.length) await storageSet('khata:acc:' + targetAcc.id, JSON.stringify(tgtArr));
+                            await storageRemove('khata:acc:' + oldAcc.id);
+                        } catch (e) { }
+                        if (!targetAcc.category && oldAcc.category) targetAcc.category = oldAcc.category;
+                        if (!targetAcc.master && oldAcc.master) targetAcc.master = oldAcc.master;
+                        accs = accs.filter(a => a.id !== oldAcc.id);
+                    } else {
+                        accs.forEach(a => { if (a && a.name && a.name.trim().toLowerCase() === oldLower) a.name = newName; });
+                    }
                     await storageSet('khata:accounts', JSON.stringify(accs));
                 }
             } catch (e) { }
 
-            // NOTE: Historical day entries are NOT renamed — only the master list changes.
-            // This preserves data exactly as originally entered.
+            // 4. Rename inside ALL khata:day:* records + khata:acc:auto:<oldLower> + khata_pagar_data*
+            try {
+                const allKeys = await getAllKeys();
+                const dayKeys = allKeys.filter(k => k && k.startsWith('khata:day:'));
+                for (const key of dayKeys) {
+                    try {
+                        const raw = await storageGet(key);
+                        if (!raw) continue;
+                        const dayObj = JSON.parse(raw);
+                        let changed = false;
+                        ['income', 'expense'].forEach(field => {
+                            (dayObj[field] || []).forEach(row => {
+                                if (row && row.name && row.name.trim().toLowerCase() === oldLower) {
+                                    row.name = newName;
+                                    changed = true;
+                                }
+                            });
+                        });
+                        if (changed) await storageSet(key, JSON.stringify(dayObj));
+                    } catch (e) { }
+                }
 
-            // Refresh UI
+                // Migrate khata:acc:auto:<oldLower> -> khata:acc:auto:<newLower>
+                if (oldLower !== newLower) {
+                    const oldAutoKey = 'khata:acc:auto:' + oldLower;
+                    const newAutoKey = 'khata:acc:auto:' + newLower;
+                    const oldAutoRaw = await storageGet(oldAutoKey);
+                    if (oldAutoRaw) {
+                        const oldAutoArr = JSON.parse(oldAutoRaw) || [];
+                        const newAutoRaw = await storageGet(newAutoKey);
+                        const newAutoArr = newAutoRaw ? (JSON.parse(newAutoRaw) || []) : [];
+                        oldAutoArr.forEach(e => { if (e && !newAutoArr.some(x => x.id === e.id)) newAutoArr.push(e); });
+                        await storageSet(newAutoKey, JSON.stringify(newAutoArr));
+                        await storageRemove(oldAutoKey);
+                    }
+                }
+
+                // Rename inside Pagar Book data keys
+                const pagarKeys = allKeys.filter(k => k && (k === 'khata_pagar_data' || k.startsWith('khata_pagar_data_')));
+                for (const pk of pagarKeys) {
+                    try {
+                        const pRaw = await storageGet(pk);
+                        if (!pRaw) continue;
+                        const pd = JSON.parse(pRaw);
+                        let pChanged = false;
+                        (pd.opSlipsData || []).forEach(s => {
+                            if (s && s.name && s.name.trim().toLowerCase() === oldLower) { s.name = newName; pChanged = true; }
+                        });
+                        (pd.fixSlipsData || []).forEach(s => {
+                            if (s && s.name && s.name.trim().toLowerCase() === oldLower) { s.name = newName; pChanged = true; }
+                        });
+                        ['opWorkerDuties', 'fixWorkerDuties'].forEach(mapKey => {
+                            const map = pd[mapKey];
+                            if (map && typeof map === 'object') {
+                                Object.keys(map).forEach(k => {
+                                    if (k.trim().toLowerCase() === oldLower && k !== newName) {
+                                        if (!map[newName]) map[newName] = map[k];
+                                        delete map[k];
+                                        pChanged = true;
+                                    }
+                                });
+                            }
+                        });
+                        if (pChanged) await storageSet(pk, JSON.stringify(pd));
+                    } catch (e) { }
+                }
+            } catch (e) { }
+
+            // Refresh UI across open day & modals
+            await loadDay();
+            await loadPrevNet();
+            renderIncome();
+            renderExpense();
+            renderTotals();
             await rebuildWorkerDatalist();
-            if ($('expName') && $('expName').value.toLowerCase() === oldLower) {
+            if ($('expName') && $('expName').value.trim().toLowerCase() === oldLower) {
                 $('expName').value = newName;
                 checkAndAutoPopulateMaster();
             }
-            try { syncChannel.postMessage({ type: 'day-updated' }); } catch (e) { }
-            setStatus(`Renamed "${oldName}" → "${newName}".`, false);
+            if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
+                await buildReport();
+            }
+            try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
+            setStatus(`Renamed "${oldName}" → "${newName}" in all places.`, false);
         }
 
         async function renderNameListContainer() {
