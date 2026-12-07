@@ -2984,9 +2984,15 @@
                         ['income', 'expense'].forEach(field => {
                             (dObj[field] || []).forEach(row => {
                                 if (row && (row.name || '').trim().toLowerCase() === nameLower) {
-                                    if (category) row.category = category;
+                                    row.category = category;
                                     if (master) row.master = master;
-                                    if (fixedLabel) row.fixedLabel = fixedLabel;
+                                    if (isFactoryKarigar) {
+                                        if (fixedLabel) row.fixedLabel = fixedLabel;
+                                        if (pagarType) row.pagarType = pagarType;
+                                    } else {
+                                        row.fixedLabel = '';
+                                        row.pagarType = '';
+                                    }
                                     if (dateStr >= effDate) {
                                         if (pagarAmount) row.pagarAmount = pagarAmount;
                                     } else if (!row.pagarAmount && oldPagarAmount) {
@@ -3005,6 +3011,7 @@
             } catch (e) { }
 
             // 3. Update Khata Book accounts list (khata:accounts)
+            let targetAccId = '';
             try {
                 let accs = [];
                 const aRaw = await storageGet('khata:accounts');
@@ -3013,9 +3020,11 @@
                 if (accFound) {
                     accFound.category = category;
                     if (master) accFound.master = master;
+                    targetAccId = accFound.id || '';
                     await storageSet('khata:accounts', JSON.stringify(accs));
                 } else {
-                    accs.push({ id: uid(), name: name.trim(), category, master: master || '' });
+                    targetAccId = uid();
+                    accs.push({ id: targetAccId, name: name.trim(), category, master: master || '' });
                     await storageSet('khata:accounts', JSON.stringify(accs));
                 }
             } catch (e) { }
@@ -3030,12 +3039,12 @@
                         if (!raw) continue;
                         const entries = JSON.parse(raw);
                         if (!Array.isArray(entries)) continue;
+                        const isTargetKey = (targetAccId && ak === ('khata:acc:' + targetAccId)) ||
+                            ak.toLowerCase().endsWith('auto:' + nameLower);
                         let changed = false;
                         entries.forEach(e => {
-                            if ((e.name && e.name.trim().toLowerCase() === nameLower) ||
-                                ak.toLowerCase().endsWith(nameLower) ||
-                                ak.toLowerCase().endsWith('auto:' + nameLower)) {
-                                if (category) e.category = category;
+                            if (isTargetKey || (e.name && e.name.trim().toLowerCase() === nameLower)) {
+                                e.category = category;
                                 if (master) e.master = master;
                                 changed = true;
                             }

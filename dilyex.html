@@ -1978,14 +1978,22 @@
                         <div class="field-main">
                             <select id="expName"></select>
                         </div>
+                        <button class="plus-btn" id="nameSearchToggleBtn" type="button" title="Search saved names"
+                            style="font-size:14px;">🔍</button>
                         <button class="plus-btn" id="namePlusBtn" type="button" title="Add new name">+</button>
                         <button class="plus-btn" id="nameRemoveBtn" type="button" title="Delete selected name"
                             style="display:none;background:#fdf2f2;color:#d9534f;border-color:#d9534f;font-weight:700;">✕</button>
                     </div>
                     <div class="add-new-panel" id="nameAddPanel">
-                        <div class="add-new-label">Save a new name to your list</div>
+                        <div class="add-new-label">Save a new name or search list</div>
                         <div class="add-new-row">
                             <input type="text" id="nameNewInput" placeholder="Enter name to save">
+                        </div>
+                        <div style="display:flex;gap:6px;margin-top:8px;margin-bottom:8px;align-items:center;">
+                            <input type="text" id="nameListSearchInput" placeholder="Search saved names..."
+                                style="flex:1;padding:7px 10px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;font-family:'Inter',sans-serif;background:var(--paper-card);color:var(--ink);outline:none;">
+                            <button type="button" id="nameListSearchBtn"
+                                style="background:var(--ink);color:#fff;border:none;padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap;">🔍 Search</button>
                         </div>
                         <div id="nameListContainer"></div>
                     </div>
@@ -2679,9 +2687,15 @@
                         ['income', 'expense'].forEach(field => {
                             (dObj[field] || []).forEach(row => {
                                 if (row && (row.name || '').trim().toLowerCase() === nameLower) {
-                                    if (category) row.category = category;
+                                    row.category = category;
                                     if (master) row.master = master;
-                                    if (fixedLabel) row.fixedLabel = fixedLabel;
+                                    if (isFactoryKarigar) {
+                                        if (fixedLabel) row.fixedLabel = fixedLabel;
+                                        if (pagarType) row.pagarType = pagarType;
+                                    } else {
+                                        row.fixedLabel = '';
+                                        row.pagarType = '';
+                                    }
                                     if (dateStr >= effDate) {
                                         if (pagarAmount) row.pagarAmount = pagarAmount;
                                     } else if (!row.pagarAmount && oldPagarAmount) {
@@ -2706,9 +2720,15 @@
                 ['income', 'expense'].forEach(field => {
                     (dayData[field] || []).forEach(row => {
                         if (row && (row.name || '').trim().toLowerCase() === nameLower) {
-                            if (category) row.category = category;
+                            row.category = category;
                             if (master) row.master = master;
-                            if (fixedLabel) row.fixedLabel = fixedLabel;
+                            if (isFactoryKarigar) {
+                                if (fixedLabel) row.fixedLabel = fixedLabel;
+                                if (pagarType) row.pagarType = pagarType;
+                            } else {
+                                row.fixedLabel = '';
+                                row.pagarType = '';
+                            }
                             if (curDayKey >= effDate) {
                                 if (pagarAmount) row.pagarAmount = pagarAmount;
                             } else if (!row.pagarAmount && oldPagarAmount) {
@@ -2728,6 +2748,7 @@
             }
 
             // 4. Update Khata Book accounts list (khata:accounts)
+            let targetAccId = '';
             try {
                 let accs = [];
                 const aRaw = await storageGet('khata:accounts');
@@ -2736,9 +2757,11 @@
                 if (accFound) {
                     accFound.category = category;
                     if (master) accFound.master = master;
+                    targetAccId = accFound.id || '';
                     await storageSet('khata:accounts', JSON.stringify(accs));
                 } else {
-                    accs.push({ id: uid(), name: name.trim(), category, master: master || '' });
+                    targetAccId = uid();
+                    accs.push({ id: targetAccId, name: name.trim(), category, master: master || '' });
                     await storageSet('khata:accounts', JSON.stringify(accs));
                 }
             } catch (e) { }
@@ -2753,12 +2776,12 @@
                         if (!raw) continue;
                         const entries = JSON.parse(raw);
                         if (!Array.isArray(entries)) continue;
+                        const isTargetKey = (targetAccId && ak === ('khata:acc:' + targetAccId)) ||
+                            ak.toLowerCase().endsWith('auto:' + nameLower);
                         let changed = false;
                         entries.forEach(e => {
-                            if ((e.name && e.name.trim().toLowerCase() === nameLower) ||
-                                ak.toLowerCase().endsWith(nameLower) ||
-                                ak.toLowerCase().endsWith('auto:' + nameLower)) {
-                                if (category) e.category = category;
+                            if (isTargetKey || (e.name && e.name.trim().toLowerCase() === nameLower)) {
+                                e.category = category;
                                 if (master) e.master = master;
                                 changed = true;
                             }
@@ -3849,25 +3872,63 @@
                 return;
             }
 
-            // 1. categories list
+            // 1. categories list + mastersMap
             categories = categories.map(c => (c && c.toLowerCase() === oldLower) ? newTrimmed : c);
             if (categories.includes('Factory Karigar')) {
                 categories = ['Factory Karigar', ...categories.filter(c => c !== 'Factory Karigar')];
             }
             await saveCategories();
 
-            // 2. masterEntries — rename category in master list only
+            if (mastersMap[oldLower] && !mastersMap[newLower]) {
+                mastersMap[newLower] = mastersMap[oldLower];
+                delete mastersMap[oldLower];
+                await saveMasters();
+            }
+
+            // 2. masterEntries
             let meChanged = false;
             masterEntries.forEach(m => {
-                if (m.category && m.category.toLowerCase() === oldLower) {
+                if (m.category && m.category.trim().toLowerCase() === oldLower) {
                     m.category = newTrimmed;
                     meChanged = true;
                 }
             });
             if (meChanged) await saveMasterEntries();
 
-            // NOTE: Existing day entries are NOT renamed — only the master list changes.
-            // This preserves historical data as originally entered.
+            // 3. khata:accounts + khata:day:*
+            try {
+                const accsRaw = await storageGet('khata:accounts');
+                if (accsRaw) {
+                    const accs = JSON.parse(accsRaw) || [];
+                    let accChanged = false;
+                    accs.forEach(a => {
+                        if (a && a.category && a.category.trim().toLowerCase() === oldLower) {
+                            a.category = newTrimmed;
+                            accChanged = true;
+                        }
+                    });
+                    if (accChanged) await storageSet('khata:accounts', JSON.stringify(accs));
+                }
+                const allKeys = await getAllKeys();
+                const dayKeys = allKeys.filter(k => k && k.startsWith('khata:day:'));
+                for (const dk of dayKeys) {
+                    try {
+                        const raw = await storageGet(dk);
+                        if (!raw) continue;
+                        const dObj = JSON.parse(raw);
+                        let dChanged = false;
+                        ['income', 'expense'].forEach(field => {
+                            (dObj[field] || []).forEach(r => {
+                                if (r && r.category && r.category.trim().toLowerCase() === oldLower) {
+                                    r.category = newTrimmed;
+                                    dChanged = true;
+                                }
+                            });
+                        });
+                        if (dChanged) await storageSet(dk, JSON.stringify(dObj));
+                    } catch (e) { }
+                }
+            } catch (e) { }
 
             // 5. Update khata:hidden_sugg if applicable
             try {
@@ -4506,9 +4567,15 @@
             workers.forEach(w => { if (w) names.add(w); });
             masterEntries.forEach(m => { if (m && m.name) names.add(m.name); });
 
-            const sortedNames = Array.from(names).sort((a, b) => a.localeCompare(b));
+            const q = ($('nameListSearchInput') ? $('nameListSearchInput').value : '').trim().toLowerCase();
+            let sortedNames = Array.from(names).sort((a, b) => a.localeCompare(b));
+            if (q) {
+                sortedNames = sortedNames.filter(n => n.toLowerCase().includes(q));
+            }
             if (!sortedNames.length) {
-                container.style.display = 'none';
+                container.style.display = 'block';
+                container.innerHTML = q ? `<div style="padding:10px;text-align:center;font-size:12px;color:var(--ink-faint);">No names matching "${escHtml(q)}".</div>` : '';
+                if (!q) container.style.display = 'none';
                 return;
             }
             container.style.display = 'block';
@@ -4657,7 +4724,7 @@
             if (!isOpen) { panel.classList.add('open'); btn.classList.add('active'); btn.textContent = '×'; const inp = panel.querySelector('input'); if (inp) setTimeout(() => inp.focus(), 60); }
         }
         function resetModal() {
-            ['expName', 'expFixed', 'expPagarAmount', 'catNewInput', 'nameNewInput', 'masterNewInput', 'entryNote'].forEach(id => { if ($(id)) $(id).value = ''; });
+            ['expName', 'expFixed', 'expPagarAmount', 'catNewInput', 'nameNewInput', 'nameListSearchInput', 'masterNewInput', 'entryNote'].forEach(id => { if ($(id)) $(id).value = ''; });
             if ($('expPagarDate')) $('expPagarDate').value = toKey(currentDate);
             if ($('pagarAmountWrap')) $('pagarAmountWrap').style.display = 'none';
             $('entryErr').style.display = 'none';
@@ -4687,11 +4754,23 @@
                 return;
             }
             if ($('nameRemoveBtn')) $('nameRemoveBtn').style.display = 'inline-block';
-            const found = masterEntries.find(m => m.name && m.name.toLowerCase() === val.toLowerCase());
+            const found = masterEntries.find(m => m.name && m.name.trim().toLowerCase() === val.toLowerCase());
+            let catToSelect = (found && found.category) ? found.category : '';
+            if (!catToSelect) {
+                try {
+                    const accsRaw = localStorage.getItem(getUserStorageKey('khata:accounts')) || localStorage.getItem('khata:accounts');
+                    if (accsRaw) {
+                        const acc = (JSON.parse(accsRaw) || []).find(a => a && a.name && a.name.trim().toLowerCase() === val.toLowerCase());
+                        if (acc && acc.category) catToSelect = acc.category;
+                    }
+                } catch (e) { }
+            }
+            if (catToSelect && $('expCat')) {
+                const catLower = catToSelect.trim().toLowerCase();
+                const opt = Array.from($('expCat').options).find(o => o.value.trim().toLowerCase() === catLower);
+                $('expCat').value = opt ? opt.value : catToSelect;
+            }
             if (found) {
-                if (found.category && $('expCat')) {
-                    $('expCat').value = found.category;
-                }
                 updateCategoryFields();
                 if (found.master && $('expMaster')) {
                     $('expMaster').value = found.master;
@@ -5325,6 +5404,22 @@
         /* ── CATEGORY PANELS ── */
         if ($('catPlusBtn')) $('catPlusBtn').addEventListener('click', async () => { togglePanel('catAddPanel', 'catPlusBtn'); await renderCatListContainer(); });
         if ($('namePlusBtn')) $('namePlusBtn').addEventListener('click', async () => { togglePanel('nameAddPanel', 'namePlusBtn'); await renderNameListContainer(); });
+        if ($('nameSearchToggleBtn')) $('nameSearchToggleBtn').addEventListener('click', async () => {
+            const panel = $('nameAddPanel');
+            if (!panel.classList.contains('open')) {
+                togglePanel('nameAddPanel', 'namePlusBtn');
+                await renderNameListContainer();
+            }
+            const sinp = $('nameListSearchInput');
+            if (sinp) setTimeout(() => sinp.focus(), 60);
+        });
+        if ($('nameListSearchInput')) {
+            $('nameListSearchInput').addEventListener('input', () => renderNameListContainer());
+            $('nameListSearchInput').addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); renderNameListContainer(); }
+            });
+        }
+        if ($('nameListSearchBtn')) $('nameListSearchBtn').addEventListener('click', () => renderNameListContainer());
         if ($('masterPlusBtn')) $('masterPlusBtn').addEventListener('click', async () => { togglePanel('masterAddPanel', 'masterPlusBtn'); await renderMasterListContainer(); });
         if ($('expFixed')) $('expFixed').addEventListener('change', () => {
             const val = $('expFixed').value;
@@ -5484,6 +5579,7 @@
                     else history.push({ fromDate: pagarEffectiveDate, amount: newNum });
                     history.sort((a, b) => String(a.fromDate || '').localeCompare(String(b.fromDate || '')));
                 }
+                ex.name = name;
                 ex.category = category;
                 ex.master = master;
                 ex.fixedLabel = fixedLabel;
@@ -5492,6 +5588,9 @@
                 ex.pagarEffectiveDate = pagarEffectiveDate;
                 if (history.length) ex.pagarHistory = history;
                 ex.note = note;
+                // Deduplicate any stale master entries with the same name so old category cannot win later
+                const normName = name.trim().toLowerCase();
+                masterEntries = masterEntries.filter((m, idx) => idx === existingIdx || !m || !m.name || m.name.trim().toLowerCase() !== normName);
             } else {
                 const newNum = parseFloat(pagarAmount) || 0;
                 const history = newNum > 0 ? [{ fromDate: pagarEffectiveDate, amount: newNum }] : [];
@@ -5524,6 +5623,10 @@
             await rebuildWorkerDatalist();
             rebuildCatSelect();
             rebuildMasterSelect();
+            if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
+                buildRepCatPills();
+                await buildReport();
+            }
             try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
 
             closeModal();
@@ -5532,17 +5635,16 @@
 
         $('entrySave').addEventListener('click', saveMasterHandler);
         if ($('saveChangeBtn')) $('saveChangeBtn').addEventListener('click', async () => {
-            // If a rename is pending (inline rename mode), do the rename instead of saveMasterHandler
+            // Only treat as inline rename if that rename row is actively open in DOM
             const pendingInput = window._pendingRenameInput;
-            if (pendingInput) {
-                // Find the closest rename row and call its doRename
-                const renameRow = pendingInput.closest('.name-rename-row');
-                if (renameRow && renameRow._doRename) {
-                    await renameRow._doRename();
-                    return;
-                }
+            const activeRenameRow = (pendingInput && document.body.contains(pendingInput))
+                ? pendingInput.closest('.name-rename-row.open')
+                : null;
+            if (activeRenameRow && activeRenameRow._doRename) {
+                await activeRenameRow._doRename();
+                return;
             }
-            // Otherwise default Save Change behavior
+            window._pendingRenameInput = null;
             await saveMasterHandler();
         });
         if ($('masterCompanyName')) {
