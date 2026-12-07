@@ -1407,30 +1407,17 @@
             const dStr = (item && item.date) ? item.date : (dateStr || '');
 
             if (item && item.yearId) {
-                return activeId ? (String(item.yearId) === activeId) : false;
+                if (activeId && String(item.yearId) === activeId) return true;
+                const list = Array.isArray(yearsList) ? yearsList : [];
+                if (list.some(y => y && String(y.id) === String(item.yearId))) {
+                    return false;
+                }
             }
             if (!yearInfo) return true;
             const sDate = yearInfo.startDate || '';
             const eDate = yearInfo.endDate || '';
             if (dStr && sDate && dStr < sDate) return false;
             if (dStr && eDate && dStr > eDate) return false;
-
-            const list = Array.isArray(yearsList) ? yearsList : [];
-            if (list.length > 1) {
-                const matching = list.filter(y => {
-                    if (!y) return false;
-                    if (!dStr) return true;
-                    return (!y.startDate || dStr >= y.startDate) && (!y.endDate || dStr <= y.endDate);
-                });
-                if (matching.length > 1) {
-                    matching.sort((a, b) => (_getYearCreatedMs(a) - _getYearCreatedMs(b)) || String(a.startDate || '').localeCompare(String(b.startDate || '')));
-                    return String(matching[0].id) === activeId;
-                }
-                if (matching.length === 1) {
-                    return String(matching[0].id) === activeId;
-                }
-                return false;
-            }
             return true;
         }
 
