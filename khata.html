@@ -936,21 +936,27 @@
         .report-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 12.5px;
+            font-size: 13.5px;
+        }
+
+        #reportOverlay .rs-modal {
+            width: min(960px, 96vw);
+            max-height: 90vh;
+            padding: 26px 28px;
         }
 
         .report-table th {
             text-align: left;
-            font-size: 10.5px;
+            font-size: 11px;
             text-transform: uppercase;
             letter-spacing: 0.4px;
             color: var(--ink-soft);
-            padding: 6px 8px;
+            padding: 9px 12px;
             border-bottom: 2px solid var(--line);
         }
 
         .report-table td {
-            padding: 8px;
+            padding: 10px 12px;
             border-bottom: 1px solid var(--line);
             font-weight: 600;
         }
@@ -2384,35 +2390,48 @@
                 return `${first}–${last}`;
             }
 
-            // Build lookup: name → assigned category from masterEntries (Master is single source of truth!)
-            const nameToCategory = new Map();
-            masterEntries.forEach(m => {
-                if (m && m.name && m.category) {
-                    nameToCategory.set(m.name.trim().toLowerCase(), m.category.trim().toLowerCase());
-                }
-            });
-            const workerSet = new Set((workers || []).map(w => (w || '').trim().toLowerCase()));
+            await loadCategories();
+            await loadMasterEntries();
+            await loadAccounts();
 
-            function getEffectiveCategory(rawName, entryCat) {
-                const key = (rawName || '').trim().toLowerCase();
-                // 1. Master entry category ALWAYS wins
-                if (nameToCategory.has(key) && nameToCategory.get(key)) {
-                    return nameToCategory.get(key);
-                }
-                // 2. Fall back to entry's stored category
-                if (entryCat && String(entryCat).trim()) {
-                    return String(entryCat).trim().toLowerCase();
-                }
-                // 3. Fall back to workers list
-                if (workerSet.has(key)) {
-                    return 'factory karigar';
-                }
+            const normCat = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+            // Build lookup: name → assigned category / sub-category (Accounts + Master; Master wins)
+            const nameToCategory = new Map();
+            const nameToSubCat = new Map();
+            (accounts || []).forEach(a => {
+                if (!a || !a.name) return;
+                const nk = normCat(a.name);
+                if (a.category && normCat(a.category)) nameToCategory.set(nk, normCat(a.category));
+                if (a.master && normCat(a.master)) nameToSubCat.set(nk, normCat(a.master));
+            });
+            masterEntries.forEach(m => {
+                if (!m || !m.name) return;
+                const nk = normCat(m.name);
+                if (m.category && normCat(m.category)) nameToCategory.set(nk, normCat(m.category));
+                if (m.master && normCat(m.master)) nameToSubCat.set(nk, normCat(m.master));
+            });
+            const workerSet = new Set((workers || []).map(w => normCat(w)));
+
+            function getEffectiveCategory(rawName, entryCat, entryMaster) {
+                const key = normCat(rawName);
+                // 1. Master / Account primary category wins
+                const masterCat = nameToCategory.get(key);
+                if (masterCat) return masterCat;
+                // 2. Stored entry category
+                const storedCat = normCat(entryCat);
+                if (storedCat) return storedCat;
+                // 3. Sub-category fallback
+                const sub = nameToSubCat.get(key) || normCat(entryMaster);
+                if (sub) return sub;
+                // 4. Workers list fallback
+                if (workerSet.has(key)) return 'factory karigar';
                 return '';
             }
 
             let lowerCatFilters = new Set();
             if (repCatFilters.size > 0) {
-                lowerCatFilters = new Set(Array.from(repCatFilters).map(c => c.trim().toLowerCase()));
+                lowerCatFilters = new Set(Array.from(repCatFilters).map(c => normCat(c)));
             }
 
             const keys = await storageList();
@@ -2420,12 +2439,13 @@
             const range = await getActiveDateRange();
             const byName = new Map();
 
-            function getRecord(rawName, entryCat) {
+            function getRecord(rawName, entryCat, entryMaster) {
                 const nm = (rawName || '—').trim();
-                const key = nm.toLowerCase();
+                const key = normCat(nm);
                 if (lowerCatFilters.size > 0) {
-                    const effCat = getEffectiveCategory(rawName, entryCat);
-                    if (!lowerCatFilters.has(effCat)) return null;
+                    const effCat = getEffectiveCategory(rawName, entryCat, entryMaster);
+                    const subCat = nameToSubCat.get(key) || normCat(entryMaster);
+                    if (!lowerCatFilters.has(effCat) && !(subCat && lowerCatFilters.has(subCat))) return null;
                 }
                 if (!byName.has(key)) {
                     byName.set(key, { name: nm, inc: 0, exp: 0, dates: new Set() });
@@ -2448,7 +2468,7 @@
                         if (range && !itemBelongsToYear(e, entryDate, yInfo, yList)) return;
                         if (fromVal && entryDate < fromVal) return;
                         if (toVal && entryDate > toVal) return;
-                        const rec = getRecord(e.name, e.category); if (!rec) return;
+                        const rec = getRecord(e.name, e.category, e.master); if (!rec) return;
                         rec.inc += Number(e.amount || e.aavak || 0);
                         if (entryDate) rec.dates.add(entryDate);
                     });
@@ -2457,7 +2477,7 @@
                         if (range && !itemBelongsToYear(e, entryDate, yInfo, yList)) return;
                         if (fromVal && entryDate < fromVal) return;
                         if (toVal && entryDate > toVal) return;
-                        const rec = getRecord(e.name, e.category); if (!rec) return;
+                        const rec = getRecord(e.name, e.category, e.master); if (!rec) return;
                         rec.exp += Number(e.amount || e.javak || 0);
                         if (entryDate) rec.dates.add(entryDate);
                     });
@@ -2466,18 +2486,14 @@
 
             // Also include manual khata:acc:* entries (added directly in Khata Book)
             const idToNameMap = new Map();
-            try {
-                const accsRaw = await storageGet('khata:accounts');
-                if (accsRaw) {
-                    const accs = JSON.parse(accsRaw);
-                    accs.forEach(a => {
-                        if (a && a.id && a.name) {
-                            idToNameMap.set(a.id, a.name);
-                            idToNameMap.set(a.name.toLowerCase(), a.name);
-                        }
-                    });
+            const idToCatMap = new Map();
+            (accounts || []).forEach(a => {
+                if (a && a.id && a.name) {
+                    idToNameMap.set(a.id, a.name);
+                    idToNameMap.set(a.name.toLowerCase(), a.name);
+                    if (a.category) idToCatMap.set(a.id, a.category);
                 }
-            } catch (e) { }
+            });
 
             const accKeys = keys.filter(k => k && k.startsWith('khata:acc:'));
             for (const key of accKeys) {
@@ -2494,6 +2510,7 @@
                             targetName = accId;
                         }
                     }
+                    const fallbackAccCat = idToCatMap.get(accId) || '';
                     entries.forEach(e => {
                         if (range && !itemBelongsToYear(e, e.date || '', yInfo, yList)) return;
                         const entryDate = e.date || '9999-12-31';
@@ -2501,7 +2518,7 @@
                         if (toVal && entryDate > toVal) return;
                         const aavak = Number(e.aavak || e.amount || 0);
                         const javak = Number(e.javak || 0);
-                        const rec = getRecord(targetName, e.category);
+                        const rec = getRecord(targetName, e.category || fallbackAccCat, e.master);
                         if (rec) {
                             rec.inc += aavak;
                             rec.exp += javak;
@@ -2512,13 +2529,8 @@
             }
 
             if (!fromVal && !toVal) {
-                try {
-                    const accsRaw = await storageGet('khata:accounts');
-                    if (accsRaw) {
-                        const accs = JSON.parse(accsRaw);
-                        accs.forEach(a => { if (a && a.name) { getRecord(a.name, a.category); } });
-                    }
-                } catch (e) { }
+                (accounts || []).forEach(a => { if (a && a.name) { getRecord(a.name, a.category, a.master); } });
+                (masterEntries || []).forEach(m => { if (m && m.name) { getRecord(m.name, m.category, m.master); } });
             }
 
             let totalInc = 0, totalExp = 0;
@@ -2574,6 +2586,8 @@
         async function openReportModal() {
             repCatFilters.clear();
             $('reportOverlay').classList.add('open');
+            await loadCategories();
+            await loadMasterEntries();
             buildRepCatPills();
             await buildReportModal();
         }
@@ -3320,10 +3334,11 @@
             // Run full cascade across workers, day records from effectiveDate onward, accounts, and broadcast
             await cascadeMasterUpdate(name, category, master, fixedLabel, pagarType, amount ? String(amount) : '', note, pagarEffectiveDate, oldPagarAmount);
 
-            // Register in Khata Book accounts list so it appears immediately
-            let targetAcc = accounts.find(a => a && a.name && a.name.toLowerCase() === name.toLowerCase());
+            // Reload accounts saved by cascadeMasterUpdate so we don't overwrite category/master with stale memory
+            await loadAccounts();
+            let targetAcc = accounts.find(a => a && a.name && a.name.trim().toLowerCase() === name.toLowerCase());
             if (!targetAcc) {
-                targetAcc = { id: uid(), name };
+                targetAcc = { id: uid(), name, category, master: master || '' };
                 accounts.push(targetAcc);
                 await saveAccounts();
             }
