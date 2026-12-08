@@ -1102,7 +1102,8 @@
                     opWorkerDuties: cleanDuties({ ...(rParsed.opWorkerDuties || {}), ...(lParsed.opWorkerDuties || {}) }),
                     fixWorkerDuties: cleanDuties({ ...(rParsed.fixWorkerDuties || {}), ...(lParsed.fixWorkerDuties || {}) }),
                     excludedOpWorkers: Array.isArray(lParsed.excludedOpWorkers) ? lParsed.excludedOpWorkers : (Array.isArray(rParsed.excludedOpWorkers) ? rParsed.excludedOpWorkers : []),
-                    excludedFixWorkers: Array.isArray(lParsed.excludedFixWorkers) ? lParsed.excludedFixWorkers : (Array.isArray(rParsed.excludedFixWorkers) ? rParsed.excludedFixWorkers : [])
+                    excludedFixWorkers: Array.isArray(lParsed.excludedFixWorkers) ? lParsed.excludedFixWorkers : (Array.isArray(rParsed.excludedFixWorkers) ? rParsed.excludedFixWorkers : []),
+                    _updatedAt: Math.max(Number(lParsed._updatedAt) || 0, Number(rParsed._updatedAt) || 0) || Date.now()
                 };
             }
 
@@ -1189,6 +1190,19 @@
 
                     const rVal = remoteData[k];
                     const dOp = dirtyOps[k];
+                    let protectedLocalPagar = null;
+                    if (k.startsWith('khata_pagar_data') && rVal !== null && rVal !== undefined) {
+                        const localRawCheck = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
+                        if (localRawCheck) {
+                            try {
+                                const lp = JSON.parse(localRawCheck);
+                                const rp = typeof rVal === 'string' ? JSON.parse(rVal) : rVal;
+                                if (lp && typeof lp === 'object' && lp._updatedAt && (!rp || typeof rp !== 'object' || !rp._updatedAt || Number(lp._updatedAt) > Number(rp._updatedAt))) {
+                                    protectedLocalPagar = lp;
+                                }
+                            } catch (e) { }
+                        }
+                    }
 
                     if (dOp) {
                         if (dOp.op === 'del') {
@@ -1202,6 +1216,9 @@
                             setLocalKey(k, finalVal);
                             payloadToPush[k] = finalVal;
                         }
+                    } else if (protectedLocalPagar) {
+                        setLocalKey(k, protectedLocalPagar);
+                        payloadToPush[k] = protectedLocalPagar;
                     } else {
                         // Cloud is authoritative for clean local keys (adopts new, edited, and deleted items cleanly!)
                         const finalVal = hasDirtyTombstones ? this.smartMergeValue(k, null, rVal) : rVal;
@@ -1485,6 +1502,21 @@
                     if (pendingSaveQueue[k] || dirtyOps[k]) return;
                     const lastWrite = recentLocalWrites.get(k) || 0;
                     if (lastWrite >= pollStartedAt - 2500) return;
+
+                    if (k.startsWith('khata_pagar_data') && json.data[k] !== null && json.data[k] !== undefined) {
+                        const localRawCheck = localStorage.getItem(prefix + k) || (u === 'valam' ? localStorage.getItem(k) : null);
+                        if (localRawCheck) {
+                            try {
+                                const lp = JSON.parse(localRawCheck);
+                                const rv = typeof json.data[k] === 'string' ? JSON.parse(json.data[k]) : json.data[k];
+                                if (lp && typeof lp === 'object' && lp._updatedAt && (!rv || typeof rv !== 'object' || !rv._updatedAt || Number(lp._updatedAt) > Number(rv._updatedAt))) {
+                                    markDirtyOp(u, k, 'set', lp);
+                                    scheduleDirtyFlush(200);
+                                    return;
+                                }
+                            } catch (e) { }
+                        }
+                    }
 
                     applyRemoteVal(k, json.data[k]);
                 });

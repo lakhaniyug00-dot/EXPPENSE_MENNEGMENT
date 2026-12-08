@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=4.0"></script>
+    <script src="api.js?v=4.2"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -1693,31 +1693,44 @@
                 opWorkerDuties,
                 fixWorkerDuties,
                 excludedOpWorkers,
-                excludedFixWorkers
+                excludedFixWorkers,
+                _updatedAt: Date.now()
             };
             return { curY, updateLegacyKey, dataObj, str: JSON.stringify(dataObj) };
         }
 
         function _commitPagarLocalSync() {
             const { curY, updateLegacyKey, dataObj, str } = _buildPagarSavePayload();
+            const authU = getAuthUser();
             userLocalSet(`khata_pagar_data_${curY}`, str);
+            if (authU === 'valam') {
+                localStorage.setItem(`khata_pagar_data_${curY}`, str);
+            }
             if (globalCompanyName && globalCompanyName.trim()) {
                 userLocalSet('khata:company_name', globalCompanyName);
+                if (authU === 'valam') localStorage.setItem('khata:company_name', globalCompanyName);
             }
             if (updateLegacyKey) {
                 userLocalSet('khata_pagar_data', str);
+                if (authU === 'valam') localStorage.setItem('khata_pagar_data', str);
             }
             // Mark dirty synchronously so an immediate browser refresh still pushes latest edits to cloud
             if (window.AppAPI && typeof window.AppAPI.markLocalDirty === 'function') {
                 window.AppAPI.markLocalDirty(`khata_pagar_data_${curY}`, dataObj);
-                if (globalCompanyName && globalCompanyName.trim()) {
-                    window.AppAPI.markLocalDirty('khata:company_name', globalCompanyName);
-                }
                 if (updateLegacyKey) {
                     window.AppAPI.markLocalDirty('khata_pagar_data', dataObj);
                 }
+            } else {
+                try {
+                    const opsRaw = localStorage.getItem('app_dirty_ops:' + authU);
+                    const ops = opsRaw ? JSON.parse(opsRaw) : {};
+                    const nowTs = Date.now();
+                    ops[`khata_pagar_data_${curY}`] = { op: 'set', val: dataObj, ts: nowTs, seq: nowTs };
+                    if (updateLegacyKey) ops['khata_pagar_data'] = { op: 'set', val: dataObj, ts: nowTs, seq: nowTs + 1 };
+                    localStorage.setItem('app_dirty_ops:' + authU, JSON.stringify(ops));
+                } catch (e) { }
             }
-            return { curY, updateLegacyKey, str };
+            return { curY, updateLegacyKey, dataObj, str };
         }
 
         async function _pushPagarCloudNow() {
@@ -1726,13 +1739,11 @@
             _saveStorageTimer = null;
             try {
                 const { curY, updateLegacyKey, str } = _commitPagarLocalSync();
-                if (globalCompanyName && globalCompanyName.trim()) {
-                    await storageSet('khata:company_name', globalCompanyName);
-                }
-                await storageSet(`khata_pagar_data_${curY}`, str);
+                const pushes = [storageSet(`khata_pagar_data_${curY}`, str)];
                 if (updateLegacyKey) {
-                    await storageSet('khata_pagar_data', str);
+                    pushes.push(storageSet('khata_pagar_data', str));
                 }
+                await Promise.all(pushes);
             } catch (e) { }
         }
 
@@ -2072,8 +2083,8 @@
                     opSlipsData = compactSlips(opSlipsData, false);
                     fixSlipsData = compactSlips(fixSlipsData, true);
 
-                    excludedFixWorkers = (excludedFixWorkers || []).filter(w => fixWorkerSet.has(w));
-                    excludedOpWorkers = (excludedOpWorkers || []).filter(w => opWorkerSet.has(w));
+                    if (fixWorkers.length > 0) excludedFixWorkers = (excludedFixWorkers || []).filter(w => fixWorkerSet.has(w));
+                    if (opWorkers.length > 0) excludedOpWorkers = (excludedOpWorkers || []).filter(w => opWorkerSet.has(w));
                     const excludedFixSet = new Set(excludedFixWorkers);
                     const excludedOpSet = new Set(excludedOpWorkers);
 
@@ -2492,10 +2503,11 @@
                 const isUsed = isFix
                     ? (usedFixNames.has(wNorm) && !isSelected)
                     : (usedOpNames.has(wNorm) && !isSelected);
+                const escOpt = s => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
                 if (isUsed) {
-                    html += `<option value="${w}" disabled style="color:#aaa;">${w} (Already Selected)</option>`;
+                    html += `<option value="${escOpt(w)}" disabled style="color:#aaa;">${escOpt(w)} (Already Selected)</option>`;
                 } else {
-                    html += `<option value="${w}" ${isSelected ? 'selected' : ''}>${w}</option>`;
+                    html += `<option value="${escOpt(w)}" ${isSelected ? 'selected' : ''}>${escOpt(w)}</option>`;
                 }
             });
             return html;
