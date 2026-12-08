@@ -2000,6 +2000,10 @@
                         }
                     });
 
+                    // Compact filled slips upward so blank slots never remain in the middle (e.g. #5 shifts to #4)
+                    opSlipsData = compactSlips(opSlipsData, false);
+                    fixSlipsData = compactSlips(fixSlipsData, true);
+
                     // 2. Auto-assign unassigned fixWorkers to fixSlipsData
                     for (const workerName of fixWorkers) {
                         const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
@@ -2679,6 +2683,19 @@
             });
         }
 
+        function compactSlips(slipsArr, isFix = false) {
+            if (!Array.isArray(slipsArr) || !slipsArr.length) return slipsArr;
+            const isFilled = s => s && s.name && s.name.trim() !== '' && !s.name.startsWith('Operator #') && !s.name.startsWith('Fix Worker #');
+            const filled = slipsArr.filter(isFilled);
+            const empty = slipsArr.filter(s => !isFilled(s)).map(s => isFix
+                ? { ...s, category: 'HELPAR :-', name: '', salary: 0, salaryHistory: [], days: 30, upad: [], duties: [] }
+                : { ...s, name: '', duties: [], upad: [] }
+            );
+            const merged = [...filled, ...empty];
+            merged.forEach((s, idx) => { s.slipNo = idx + 1; });
+            return merged;
+        }
+
         // ── EVENT HANDLERS ──
         async function onOpWorkerNameChange(sIdx, newName) {
             opSlipsData[sIdx].name = newName;
@@ -2690,6 +2707,7 @@
                 opSlipsData[sIdx].upad = [];
                 opSlipsData[sIdx].duties = [];
             }
+            opSlipsData = compactSlips(opSlipsData, false);
             saveStorage(); renderOpSlips();
         }
         async function onFixWorkerNameChange(sIdx, newName) {
@@ -2706,9 +2724,11 @@
                 fixSlipsData[sIdx].upad = await fetchWorkerUpadFromKhata(newName) || [];
             } else {
                 fixSlipsData[sIdx].salary = 0;
+                fixSlipsData[sIdx].salaryHistory = [];
                 fixSlipsData[sIdx].upad = [];
                 fixSlipsData[sIdx].duties = [];
             }
+            fixSlipsData = compactSlips(fixSlipsData, true);
             saveStorage(); renderFixSlips();
         }
         function onOpTaskSelectChange(sIdx, dIdx, selectedTask) {
