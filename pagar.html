@@ -1580,6 +1580,8 @@
         let opKhataWorkers = [];
         let opWorkerDuties = {};
         let fixWorkerDuties = {};
+        let excludedOpWorkers = [];
+        let excludedFixWorkers = [];
 
         async function loadLocalStorageState() {
             try {
@@ -1612,6 +1614,12 @@
                     if (parsed.ratesData) ratesData = parsed.ratesData;
                     opWorkerDuties = parsed.opWorkerDuties || {};
                     fixWorkerDuties = parsed.fixWorkerDuties || {};
+                    excludedOpWorkers = Array.isArray(parsed.excludedOpWorkers)
+                        ? parsed.excludedOpWorkers.map(w => String(w || '').trim().toLowerCase()).filter(Boolean)
+                        : [];
+                    excludedFixWorkers = Array.isArray(parsed.excludedFixWorkers)
+                        ? parsed.excludedFixWorkers.map(w => String(w || '').trim().toLowerCase()).filter(Boolean)
+                        : [];
 
                     if (parsed.opSlipsData && Array.isArray(parsed.opSlipsData)) {
                         opSlipsData = parsed.opSlipsData.map((slip, idx) => ({
@@ -1641,6 +1649,8 @@
                     // Brand-new year set with no saved data yet -> start slips blank cleanly
                     opWorkerDuties = {};
                     fixWorkerDuties = {};
+                    excludedOpWorkers = [];
+                    excludedFixWorkers = [];
                     opSlipsData = Array.from({ length: 36 }, (_, i) => ({ slipNo: i + 1, name: '', company: globalCompanyName || 'TAPU FAB', month: globalMonthLabel, duties: [], upad: [] }));
                     fixSlipsData = Array.from({ length: 36 }, (_, i) => ({ slipNo: i + 1, category: 'HELPAR :-', name: '', company: globalCompanyName || 'TAPU FAB', month: globalMonthLabel, salary: 0, salaryHistory: [], days: 30, upad: [], duties: [] }));
                 }
@@ -1666,32 +1676,90 @@
 
 
 
-        // Debounced save — prevents a network + broadcast call on every single keystroke
+        // Synchronous local + dirty-op commit, with immediate or debounced cloud push
         let _saveStorageTimer = null;
-        function saveStorage() {
-            clearTimeout(_saveStorageTimer);
-            _saveStorageTimer = setTimeout(async () => {
-                try {
-                    const curY = getActiveYear();
-                    const records = getYearsRecordsListSync();
-                    const earliestRecord = records.length ? [...records].sort((a, b) => _getYearCreatedMs(a) - _getYearCreatedMs(b))[0] : null;
-                    const updateLegacyKey = (records.length <= 1) || (earliestRecord && String(earliestRecord.id) === curY);
+        let _pendingCloudSave = false;
 
-                    const dataObj = { globalCompanyName, ratesData, opSlipsData, fixSlipsData, opWorkerDuties, fixWorkerDuties };
-                    const str = JSON.stringify(dataObj);
-                    userLocalSet(`khata_pagar_data_${curY}`, str);
-                    if (globalCompanyName && globalCompanyName.trim()) {
-                        userLocalSet('khata:company_name', globalCompanyName);
-                        await storageSet('khata:company_name', globalCompanyName);
-                    }
-                    await storageSet(`khata_pagar_data_${curY}`, str);
-                    if (updateLegacyKey) {
-                        userLocalSet('khata_pagar_data', str);
-                        await storageSet('khata_pagar_data', str);
-                    }
-                } catch (e) { }
-            }, 400);
+        function _buildPagarSavePayload() {
+            const curY = getActiveYear();
+            const records = getYearsRecordsListSync();
+            const earliestRecord = records.length ? [...records].sort((a, b) => _getYearCreatedMs(a) - _getYearCreatedMs(b))[0] : null;
+            const updateLegacyKey = (records.length <= 1) || (earliestRecord && String(earliestRecord.id) === curY);
+            const dataObj = {
+                globalCompanyName,
+                ratesData,
+                opSlipsData,
+                fixSlipsData,
+                opWorkerDuties,
+                fixWorkerDuties,
+                excludedOpWorkers,
+                excludedFixWorkers
+            };
+            return { curY, updateLegacyKey, dataObj, str: JSON.stringify(dataObj) };
         }
+
+        function _commitPagarLocalSync() {
+            const { curY, updateLegacyKey, dataObj, str } = _buildPagarSavePayload();
+            userLocalSet(`khata_pagar_data_${curY}`, str);
+            if (globalCompanyName && globalCompanyName.trim()) {
+                userLocalSet('khata:company_name', globalCompanyName);
+            }
+            if (updateLegacyKey) {
+                userLocalSet('khata_pagar_data', str);
+            }
+            // Mark dirty synchronously so an immediate browser refresh still pushes latest edits to cloud
+            if (window.AppAPI && typeof window.AppAPI.markLocalDirty === 'function') {
+                window.AppAPI.markLocalDirty(`khata_pagar_data_${curY}`, dataObj);
+                if (globalCompanyName && globalCompanyName.trim()) {
+                    window.AppAPI.markLocalDirty('khata:company_name', globalCompanyName);
+                }
+                if (updateLegacyKey) {
+                    window.AppAPI.markLocalDirty('khata_pagar_data', dataObj);
+                }
+            }
+            return { curY, updateLegacyKey, str };
+        }
+
+        async function _pushPagarCloudNow() {
+            _pendingCloudSave = false;
+            clearTimeout(_saveStorageTimer);
+            _saveStorageTimer = null;
+            try {
+                const { curY, updateLegacyKey, str } = _commitPagarLocalSync();
+                if (globalCompanyName && globalCompanyName.trim()) {
+                    await storageSet('khata:company_name', globalCompanyName);
+                }
+                await storageSet(`khata_pagar_data_${curY}`, str);
+                if (updateLegacyKey) {
+                    await storageSet('khata_pagar_data', str);
+                }
+            } catch (e) { }
+        }
+
+        function saveStorage(immediate = false) {
+            try {
+                _commitPagarLocalSync();
+            } catch (e) { }
+            _pendingCloudSave = true;
+            clearTimeout(_saveStorageTimer);
+            if (immediate) {
+                _pushPagarCloudNow();
+                return;
+            }
+            _saveStorageTimer = setTimeout(_pushPagarCloudNow, 250);
+        }
+
+        function _flushPendingPagarOnUnload() {
+            if (!_pendingCloudSave && !_saveStorageTimer) return;
+            clearTimeout(_saveStorageTimer);
+            _saveStorageTimer = null;
+            _pendingCloudSave = false;
+            try {
+                _commitPagarLocalSync();
+            } catch (e) { }
+        }
+        window.addEventListener('pagehide', _flushPendingPagarOnUnload);
+        window.addEventListener('beforeunload', _flushPendingPagarOnUnload);
 
         // ── CROSS-TAB SYNC ──
         const syncChannel = (() => { try { return new BroadcastChannel('khata_sync'); } catch (e) { return { postMessage: () => { }, addEventListener: () => { } }; } })();
@@ -2004,9 +2072,16 @@
                     opSlipsData = compactSlips(opSlipsData, false);
                     fixSlipsData = compactSlips(fixSlipsData, true);
 
-                    // 2. Auto-assign unassigned fixWorkers to fixSlipsData
+                    excludedFixWorkers = (excludedFixWorkers || []).filter(w => fixWorkerSet.has(w));
+                    excludedOpWorkers = (excludedOpWorkers || []).filter(w => opWorkerSet.has(w));
+                    const excludedFixSet = new Set(excludedFixWorkers);
+                    const excludedOpSet = new Set(excludedOpWorkers);
+
+                    // 2. Auto-assign unassigned fixWorkers to fixSlipsData (skip explicitly cleared/excluded workers)
                     for (const workerName of fixWorkers) {
-                        const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
+                        const norm = workerName.trim().toLowerCase();
+                        if (excludedFixSet.has(norm)) continue;
+                        const exists = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === norm);
                         if (!exists) {
                             const emptySlot = fixSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Fix Worker #'));
                             if (emptySlot) {
@@ -2015,9 +2090,11 @@
                         }
                     }
 
-                    // 3. Auto-assign unassigned opWorkers to opSlipsData
+                    // 3. Auto-assign unassigned opWorkers to opSlipsData (skip explicitly cleared/excluded workers)
                     for (const workerName of opWorkers) {
-                        const exists = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === workerName.trim().toLowerCase());
+                        const norm = workerName.trim().toLowerCase();
+                        if (excludedOpSet.has(norm)) continue;
+                        const exists = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === norm);
                         if (!exists) {
                             const emptySlot = opSlipsData.find(s => !s.name || s.name.trim() === '' || s.name.startsWith('Operator #'));
                             if (emptySlot) {
@@ -2069,6 +2146,7 @@
         // ── TAB SWITCHING ──
         async function switchTab(tabKey) {
             currentTab = tabKey;
+            try { sessionStorage.setItem('pagar_active_tab', tabKey); } catch (e) { }
             if (!_khataSyncedOnce) await syncAllKhataData(false);
             ['viewRates', 'viewOpSlips', 'viewOpTotal', 'viewFixTotal', 'viewFixSlips', 'viewPasarvano'].forEach(id => document.getElementById(id).style.display = 'none');
             ['tabSetRate', 'tabOpSlip', 'tabOpTotal', 'tabFixTotal', 'tabFixSlip', 'tabPasarvano'].forEach(id => document.getElementById(id).classList.remove('active'));
@@ -2086,19 +2164,20 @@
             tbody.innerHTML = '';
             ratesData.forEach((item, idx) => {
                 const tr = document.createElement('tr');
+                const safeTask = String(item.task || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
                 tr.innerHTML = `
                     <td>${idx + 1}</td>
-                    <td><input class="cell-edit" type="text" value="${item.task}" onchange="updateRateTask(${idx}, this.value)"></td>
-                    <td class="num"><input class="cell-edit" type="number" style="text-align:right;" value="${item.rate}" onchange="updateRateVal(${idx}, this.value)"></td>
+                    <td><input class="cell-edit" type="text" value="${safeTask}" oninput="updateRateTask(${idx}, this.value, false)" onchange="updateRateTask(${idx}, this.value, true)"></td>
+                    <td class="num"><input class="cell-edit" type="number" style="text-align:right;" value="${item.rate}" oninput="updateRateVal(${idx}, this.value, false)" onchange="updateRateVal(${idx}, this.value, true)"></td>
                     <td class="num"><button style="background:none;border:none;color:var(--rust);cursor:pointer;font-weight:700;" onclick="deleteRateRow(${idx})">✕ Delete</button></td>
                 `;
                 tbody.appendChild(tr);
             });
         }
-        function updateRateTask(idx, val) { ratesData[idx].task = val; saveStorage(); }
-        function updateRateVal(idx, val) { ratesData[idx].rate = parseFloat(val) || 0; saveStorage(); }
-        function deleteRateRow(idx) { ratesData.splice(idx, 1); saveStorage(); renderRatesTable(); }
-        function addNewRateRow() { ratesData.push({ id: Date.now(), task: 'New Duty Task', rate: 500 }); saveStorage(); renderRatesTable(); }
+        function updateRateTask(idx, val, immediate = true) { if (ratesData[idx]) { ratesData[idx].task = val; saveStorage(immediate); } }
+        function updateRateVal(idx, val, immediate = true) { if (ratesData[idx]) { ratesData[idx].rate = parseFloat(val) || 0; saveStorage(immediate); } }
+        function deleteRateRow(idx) { ratesData.splice(idx, 1); saveStorage(true); renderRatesTable(); }
+        function addNewRateRow() { ratesData.push({ id: Date.now(), task: 'New Duty Task', rate: 500 }); saveStorage(true); renderRatesTable(); }
 
         function getTaskOptionsHtml(selectedTask) {
             let html = '<option value="">-- Select Task --</option>';
@@ -2370,9 +2449,14 @@
         function navOpPage(dir) {
             const totalPages = Math.ceil(opSlipsData.length / SLIPS_PER_PAGE);
             opCurrentPage = Math.max(1, Math.min(totalPages, opCurrentPage + dir));
+            try { sessionStorage.setItem('pagar_op_page', String(opCurrentPage)); } catch (e) { }
             renderOpSlips();
         }
-        function setOpPage(p) { opCurrentPage = p; renderOpSlips(); }
+        function setOpPage(p) {
+            opCurrentPage = p;
+            try { sessionStorage.setItem('pagar_op_page', String(opCurrentPage)); } catch (e) { }
+            renderOpSlips();
+        }
 
         function getWorkerSelectOptionsHtml(currentName, isFix = false, currentSlipIndex = -1) {
             // For Fix Pagar slip: show ONLY workers with pagarType='fix' in Master
@@ -2437,8 +2521,8 @@
                     </td>
                     <td class="num" style="padding:2px 4px;text-align:right;white-space:nowrap;font-size:12px;">
                         <span class="no-print">
-                            <input class="cell-edit" type="number" style="width:44px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;padding:2px 2px;" value="${d.qty}" onchange="updateOpDutyQty(${sIdx}, ${dIdx}, this.value)"> &times;
-                            <input class="cell-edit" type="number" style="width:58px;text-align:right;font-size:12px;font-family:'JetBrains Mono',monospace;" value="${d.rate}" onchange="updateOpDutyRate(${sIdx}, ${dIdx}, this.value)">
+                            <input class="cell-edit" type="number" style="width:44px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;padding:2px 2px;" value="${d.qty}" oninput="updateOpDutyQty(${sIdx}, ${dIdx}, this.value, false)" onchange="updateOpDutyQty(${sIdx}, ${dIdx}, this.value, true)"> &times;
+                            <input class="cell-edit" type="number" style="width:58px;text-align:right;font-size:12px;font-family:'JetBrains Mono',monospace;" value="${d.rate}" oninput="updateOpDutyRate(${sIdx}, ${dIdx}, this.value, false)" onchange="updateOpDutyRate(${sIdx}, ${dIdx}, this.value, true)">
                         </span>
                         <span class="only-print" style="display:none;align-items:center;gap:2px;font-size:11px;">
                             <span style="display:inline-block;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:700;">${d.qty || 1}</span> &times; <span style="display:inline-block;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:700;">${d.rate || 0}</span>
@@ -2451,9 +2535,9 @@
                 const realIdx = (slip.upad || []).indexOf(u);
                 return `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:2px 0;border-bottom:1px solid #f8d0d0;color:#c00;">
                     <span class="no-print" style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
-                        <input class="cell-edit" type="text" style="width:52px;font-size:10.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:0;outline:none;" value="${formatUpadDate(u.date)}" onchange="updateOpUpadDate(${sIdx}, ${realIdx}, this.value)">
-                        <input class="cell-edit" type="text" style="flex:1;font-size:11.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:1px 3px;" value="${u.ref || u.note || ''}" placeholder="Kharchi note" oninput="updateOpUpadRef(${sIdx}, ${realIdx}, this.value)">
-                        <div style="font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;color:#c00;">₹ -<input class="cell-edit" type="number" style="width:42px;text-align:right;color:#c00;font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;padding:0;border:none;background:transparent;" value="${Math.abs(u.amount)}" onchange="updateOpUpadAmt(${sIdx}, ${realIdx}, this.value)"></div>
+                        <input class="cell-edit" type="text" style="width:52px;font-size:10.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:0;outline:none;" value="${formatUpadDate(u.date)}" oninput="updateOpUpadDate(${sIdx}, ${realIdx}, this.value, false)" onchange="updateOpUpadDate(${sIdx}, ${realIdx}, this.value, true)">
+                        <input class="cell-edit" type="text" style="flex:1;font-size:11.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:1px 3px;" value="${u.ref || u.note || ''}" placeholder="Kharchi note" oninput="updateOpUpadRef(${sIdx}, ${realIdx}, this.value, false)" onchange="updateOpUpadRef(${sIdx}, ${realIdx}, this.value, true)">
+                        <div style="font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;color:#c00;">₹ -<input class="cell-edit" type="number" style="width:42px;text-align:right;color:#c00;font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;padding:0;border:none;background:transparent;" value="${Math.abs(u.amount)}" oninput="updateOpUpadAmt(${sIdx}, ${realIdx}, this.value, false)" onchange="updateOpUpadAmt(${sIdx}, ${realIdx}, this.value, true)"></div>
                     </span>
                     <span class="only-print" style="display:none;align-items:center;justify-content:space-between;width:100%;font-size:10.5px;font-weight:700;color:#c00;">
                         <span style="width:48px;">${formatUpadDate(u.date)}</span>
@@ -2537,9 +2621,14 @@
         function navFixPage(dir) {
             const totalPages = Math.ceil(fixSlipsData.length / SLIPS_PER_PAGE);
             fixCurrentPage = Math.max(1, Math.min(totalPages, fixCurrentPage + dir));
+            try { sessionStorage.setItem('pagar_fix_page', String(fixCurrentPage)); } catch (e) { }
             renderFixSlips();
         }
-        function setFixPage(p) { fixCurrentPage = p; renderFixSlips(); }
+        function setFixPage(p) {
+            fixCurrentPage = p;
+            try { sessionStorage.setItem('pagar_fix_page', String(fixCurrentPage)); } catch (e) { }
+            renderFixSlips();
+        }
 
         function createFixSlipCard(slip, sIdx) {
             const { gross, basePay, totalUpad, net, dailyRate, days, salary, salaryDisplay, filteredUpad } = calcFixSlip(slip, fixDateFilter);
@@ -2555,9 +2644,9 @@
                 const realIdx = (slip.upad || []).indexOf(u);
                 return `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:2px 0;border-bottom:1px solid #f8d0d0;color:#c00;">
                     <span class="no-print" style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
-                        <input class="cell-edit" type="text" style="width:52px;font-size:10.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:0;outline:none;" value="${formatUpadDate(u.date)}" onchange="updateFixUpadDate(${sIdx}, ${realIdx}, this.value)">
-                        <input class="cell-edit" type="text" style="flex:1;font-size:11.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:1px 3px;" value="${u.ref || u.note || ''}" placeholder="Kharchi note" oninput="updateFixUpadRef(${sIdx}, ${realIdx}, this.value)">
-                        <div style="font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;color:#c00;">₹ -<input class="cell-edit" type="number" style="width:42px;text-align:right;color:#c00;font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;padding:0;border:none;background:transparent;" value="${Math.abs(u.amount)}" onchange="updateFixUpadAmt(${sIdx}, ${realIdx}, this.value)"></div>
+                        <input class="cell-edit" type="text" style="width:52px;font-size:10.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:0;outline:none;" value="${formatUpadDate(u.date)}" oninput="updateFixUpadDate(${sIdx}, ${realIdx}, this.value, false)" onchange="updateFixUpadDate(${sIdx}, ${realIdx}, this.value, true)">
+                        <input class="cell-edit" type="text" style="flex:1;font-size:11.5px;font-weight:700;color:#c00;border:none;background:transparent;padding:1px 3px;" value="${u.ref || u.note || ''}" placeholder="Kharchi note" oninput="updateFixUpadRef(${sIdx}, ${realIdx}, this.value, false)" onchange="updateFixUpadRef(${sIdx}, ${realIdx}, this.value, true)">
+                        <div style="font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;color:#c00;">₹ -<input class="cell-edit" type="number" style="width:42px;text-align:right;color:#c00;font-weight:800;font-size:11.5px;font-family:'JetBrains Mono',monospace;padding:0;border:none;background:transparent;" value="${Math.abs(u.amount)}" oninput="updateFixUpadAmt(${sIdx}, ${realIdx}, this.value, false)" onchange="updateFixUpadAmt(${sIdx}, ${realIdx}, this.value, true)"></div>
                     </span>
                     <span class="only-print" style="display:none;align-items:center;justify-content:space-between;width:100%;font-size:10.5px;font-weight:700;color:#c00;">
                         <span style="width:48px;">${formatUpadDate(u.date)}</span>
@@ -2574,11 +2663,11 @@
                     '<span class="only-print" style="display:none;align-items:center;justify-content:space-between;width:100%;padding:1px 5px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-size:10.5px;font-weight:700;color:#000;"><span>' + (d.task || '-- Select Task --') + '</span><span style="font-size:7px;color:#777;margin-left:4px;">▼</span></span>' +
                     '</td>' +
                     '<td style="text-align:center;padding:2px 4px;width:55px;">' +
-                    '<input class="cell-edit no-print" type="number" style="width:44px;text-align:center;font-size:11.5px;font-weight:800;padding:2px 2px;" value="' + (d.qty || 1) + '" onchange="updateFixDutyQty(' + sIdx + ',' + dIdx + ',this.value)">' +
+                    '<input class="cell-edit no-print" type="number" style="width:44px;text-align:center;font-size:11.5px;font-weight:800;padding:2px 2px;" value="' + (d.qty || 1) + '" oninput="updateFixDutyQty(' + sIdx + ',' + dIdx + ',this.value,false)" onchange="updateFixDutyQty(' + sIdx + ',' + dIdx + ',this.value,true)">' +
                     '<span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:\'JetBrains Mono\',monospace;font-weight:700;font-size:10.5px;">' + (d.qty || 1) + '</span>' +
                     '</td>' +
                     '<td style="text-align:right;padding:2px 4px;">' +
-                    '<input class="cell-edit no-print" type="number" style="width:48px;text-align:right;font-size:11.5px;font-weight:700;" value="' + (d.rate || 0) + '" onchange="updateFixDutyRate(' + sIdx + ',' + dIdx + ',this.value)">' +
+                    '<input class="cell-edit no-print" type="number" style="width:48px;text-align:right;font-size:11.5px;font-weight:700;" value="' + (d.rate || 0) + '" oninput="updateFixDutyRate(' + sIdx + ',' + dIdx + ',this.value,false)" onchange="updateFixDutyRate(' + sIdx + ',' + dIdx + ',this.value,true)">' +
                     '<span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:\'JetBrains Mono\',monospace;font-weight:700;font-size:10.5px;">' + (d.rate || 0) + '</span>' +
                     '</td>' +
                     '<td style="text-align:right;padding:2px 4px;font-size:12.5px;font-weight:900;font-family:\'JetBrains Mono\',monospace;">' + rupee((d.qty || 0) * (d.rate || 0)) + '</td>' +
@@ -2591,7 +2680,7 @@
                         <div style="text-align:center;font-size:16px;font-weight:900;letter-spacing:1px;margin-bottom:3px;color:#000;"><span style="text-decoration:underline;">${getCompanyTitle()}</span></div>
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                             <div style="font-size:13px;font-weight:800;color:#000;display:flex;align-items:center;gap:6px;">
-                                <input class="cell-edit no-print" type="text" value="${slip.category || 'HELPAR :-'}" style="max-width:110px;font-weight:800;border:1px solid #000;" onchange="updateFixCategory(${sIdx}, this.value)">
+                                <input class="cell-edit no-print" type="text" value="${slip.category || 'HELPAR :-'}" style="max-width:110px;font-weight:800;border:1px solid #000;" oninput="updateFixCategory(${sIdx}, this.value, false)" onchange="updateFixCategory(${sIdx}, this.value, true)">
                                 <span class="only-print" style="display:none;font-weight:900;font-size:12px;color:#000;">${slip.category || 'HELPAR :-'}</span>
                                 <select class="cell-edit no-print" style="font-size:13px;font-weight:800;max-width:140px;" onchange="onFixWorkerNameChange(${sIdx}, this.value)">${getWorkerSelectOptionsHtml(slip.name, true, sIdx)}</select>
                                 <span class="only-print" style="display:none;align-items:center;justify-content:space-between;padding:2px 7px;border:1px solid #d0c9b8;border-radius:6px;background:#FDF5E6;font-size:12px;font-weight:800;color:#000;min-width:90px;">
@@ -2628,7 +2717,7 @@
                                         <tr style="border-bottom:1px solid #ddd;background:#f9f9f2;">
                                             <td style="padding:4px 5px;font-size:11px;font-weight:700;color:#555;vertical-align:middle;">Fix Salary</td>
                                             <td style="text-align:center;padding:3px 2px;vertical-align:middle;width:62px;">
-                                                <input class="cell-edit no-print" type="number" style="width:54px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:800;padding:2px 2px;box-sizing:border-box;" value="${days}" onchange="updateFixDays(${sIdx}, this.value)">
+                                                <input class="cell-edit no-print" type="number" style="width:54px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:800;padding:2px 2px;box-sizing:border-box;" value="${days}" oninput="updateFixDays(${sIdx}, this.value, false)" onchange="updateFixDays(${sIdx}, this.value, true)">
                                                 <span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:800;font-size:11px;">${days}</span>
                                             </td>
                                             <td style="text-align:right;padding:4px 5px;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:700;white-space:nowrap;vertical-align:middle;">${rupee(dailyRate)}</td>
@@ -2698,30 +2787,44 @@
 
         // ── EVENT HANDLERS ──
         async function onOpWorkerNameChange(sIdx, newName) {
+            const oldName = (opSlipsData[sIdx] && opSlipsData[sIdx].name) ? opSlipsData[sIdx].name.trim() : '';
+            const newNorm = (newName || '').trim().toLowerCase();
             opSlipsData[sIdx].name = newName;
-            if (newName && !newName.startsWith('Operator #')) {
+            if (newNorm && !newName.startsWith('Operator #')) {
+                excludedOpWorkers = (excludedOpWorkers || []).filter(w => w !== newNorm);
                 if (!opWorkerDuties[newName]) opWorkerDuties[newName] = opSlipsData[sIdx].duties || [];
                 opSlipsData[sIdx].duties = opWorkerDuties[newName];
-                opSlipsData[sIdx].upad = await fetchWorkerUpadFromKhata(newName) || [];
             } else {
                 opSlipsData[sIdx].upad = [];
                 opSlipsData[sIdx].duties = [];
             }
             opSlipsData = compactSlips(opSlipsData, false);
-            saveStorage(); renderOpSlips();
+            if (oldName && !oldName.startsWith('Operator #')) {
+                const oldNorm = oldName.toLowerCase();
+                const stillPresent = opSlipsData.some(s => s.name && s.name.trim().toLowerCase() === oldNorm);
+                if (!stillPresent && !excludedOpWorkers.includes(oldNorm)) {
+                    excludedOpWorkers.push(oldNorm);
+                }
+            }
+            saveStorage(true); renderOpSlips();
+            if (newNorm && !newName.startsWith('Operator #')) {
+                const fetchedUpad = await fetchWorkerUpadFromKhata(newName) || [];
+                const target = opSlipsData.find(s => s.name && s.name.trim().toLowerCase() === newNorm);
+                if (target) {
+                    target.upad = fetchedUpad;
+                    saveStorage(true);
+                    renderOpSlips();
+                }
+            }
         }
         async function onFixWorkerNameChange(sIdx, newName) {
+            const oldName = (fixSlipsData[sIdx] && fixSlipsData[sIdx].name) ? fixSlipsData[sIdx].name.trim() : '';
+            const newNorm = (newName || '').trim().toLowerCase();
             fixSlipsData[sIdx].name = newName;
-            if (newName && !newName.startsWith('Fix Worker #')) {
-                const masterInfo = await fetchWorkerMasterFromKhata(newName);
-                if (masterInfo) {
-                    if (masterInfo.category) fixSlipsData[sIdx].category = masterInfo.category;
-                    if (Array.isArray(masterInfo.pagarHistory)) fixSlipsData[sIdx].salaryHistory = masterInfo.pagarHistory;
-                    if (masterInfo.pagarAmount) fixSlipsData[sIdx].salary = parseFloat(masterInfo.pagarAmount) || 0;
-                }
+            if (newNorm && !newName.startsWith('Fix Worker #')) {
+                excludedFixWorkers = (excludedFixWorkers || []).filter(w => w !== newNorm);
                 if (!fixWorkerDuties[newName]) fixWorkerDuties[newName] = fixSlipsData[sIdx].duties || [];
                 fixSlipsData[sIdx].duties = fixWorkerDuties[newName];
-                fixSlipsData[sIdx].upad = await fetchWorkerUpadFromKhata(newName) || [];
             } else {
                 fixSlipsData[sIdx].salary = 0;
                 fixSlipsData[sIdx].salaryHistory = [];
@@ -2729,7 +2832,31 @@
                 fixSlipsData[sIdx].duties = [];
             }
             fixSlipsData = compactSlips(fixSlipsData, true);
-            saveStorage(); renderFixSlips();
+            if (oldName && !oldName.startsWith('Fix Worker #')) {
+                const oldNorm = oldName.toLowerCase();
+                const stillPresent = fixSlipsData.some(s => s.name && s.name.trim().toLowerCase() === oldNorm);
+                if (!stillPresent && !excludedFixWorkers.includes(oldNorm)) {
+                    excludedFixWorkers.push(oldNorm);
+                }
+            }
+            saveStorage(true); renderFixSlips();
+            if (newNorm && !newName.startsWith('Fix Worker #')) {
+                const [masterInfo, fetchedUpad] = await Promise.all([
+                    fetchWorkerMasterFromKhata(newName),
+                    fetchWorkerUpadFromKhata(newName)
+                ]);
+                const target = fixSlipsData.find(s => s.name && s.name.trim().toLowerCase() === newNorm);
+                if (target) {
+                    if (masterInfo) {
+                        if (masterInfo.category) target.category = masterInfo.category;
+                        if (Array.isArray(masterInfo.pagarHistory)) target.salaryHistory = masterInfo.pagarHistory;
+                        if (masterInfo.pagarAmount) target.salary = parseFloat(masterInfo.pagarAmount) || 0;
+                    }
+                    target.upad = fetchedUpad || [];
+                    saveStorage(true);
+                    renderFixSlips();
+                }
+            }
         }
         function onOpTaskSelectChange(sIdx, dIdx, selectedTask) {
             const slip = opSlipsData[sIdx];
@@ -2737,47 +2864,61 @@
             const found = ratesData.find(r => r.task.trim().toLowerCase() === selectedTask.trim().toLowerCase());
             if (found) slip.duties[dIdx].rate = found.rate;
             if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderOpSlips();
+            saveStorage(true); renderOpSlips();
         }
-        function updateOpDutyQty(sIdx, dIdx, val) {
+        function updateOpDutyQty(sIdx, dIdx, val, shouldRender = true) {
             const slip = opSlipsData[sIdx];
             slip.duties[dIdx].qty = parseFloat(val) || 0;
             if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderOpSlips();
+            saveStorage(shouldRender);
+            if (shouldRender) renderOpSlips();
         }
-        function updateOpDutyRate(sIdx, dIdx, val) {
+        function updateOpDutyRate(sIdx, dIdx, val, shouldRender = true) {
             const slip = opSlipsData[sIdx];
             slip.duties[dIdx].rate = parseFloat(val) || 0;
             if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderOpSlips();
+            saveStorage(shouldRender);
+            if (shouldRender) renderOpSlips();
         }
-        function updateOpUpadRef(sIdx, uIdx, val) { opSlipsData[sIdx].upad[uIdx].ref = val; opSlipsData[sIdx].upad[uIdx].note = val; saveStorage(); }
-        function updateOpUpadDate(sIdx, uIdx, val) { opSlipsData[sIdx].upad[uIdx].date = val; saveStorage(); }
-        function updateOpUpadAmt(sIdx, uIdx, val) { opSlipsData[sIdx].upad[uIdx].amount = parseFloat(val) || 0; saveStorage(); renderOpSlips(); }
+        function updateOpUpadRef(sIdx, uIdx, val, immediate = false) { opSlipsData[sIdx].upad[uIdx].ref = val; opSlipsData[sIdx].upad[uIdx].note = val; saveStorage(immediate); }
+        function updateOpUpadDate(sIdx, uIdx, val, immediate = true) { opSlipsData[sIdx].upad[uIdx].date = val; saveStorage(immediate); }
+        function updateOpUpadAmt(sIdx, uIdx, val, shouldRender = true) {
+            opSlipsData[sIdx].upad[uIdx].amount = parseFloat(val) || 0;
+            saveStorage(shouldRender);
+            if (shouldRender) renderOpSlips();
+        }
         function addOpDutyRow(sIdx) {
             const slip = opSlipsData[sIdx];
             if (!slip.duties) slip.duties = [];
             slip.duties.push({ task: '', qty: 1, rate: 0, date: '' });
             if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderOpSlips();
+            saveStorage(true); renderOpSlips();
         }
-        function updateFixCategory(idx, val) { fixSlipsData[idx].category = val; saveStorage(); }
+        function updateFixCategory(idx, val, immediate = true) { fixSlipsData[idx].category = val; saveStorage(immediate); }
         function updateFixSalary(idx, val) {
             const num = parseFloat(val) || 0;
             fixSlipsData[idx].salary = num;
             fixSlipsData[idx].salaryHistory = [{ fromDate: '0000-01-01', amount: num }];
-            saveStorage(); renderFixSlips();
+            saveStorage(true); renderFixSlips();
         }
-        function updateFixDays(idx, val) { fixSlipsData[idx].days = parseFloat(val) || 30; saveStorage(); renderFixSlips(); }
-        function updateFixUpadRef(sIdx, uIdx, val) { fixSlipsData[sIdx].upad[uIdx].ref = val; fixSlipsData[sIdx].upad[uIdx].note = val; saveStorage(); }
-        function updateFixUpadDate(sIdx, uIdx, val) { fixSlipsData[sIdx].upad[uIdx].date = val; saveStorage(); }
-        function updateFixUpadAmt(sIdx, uIdx, val) { fixSlipsData[sIdx].upad[uIdx].amount = parseFloat(val) || 0; saveStorage(); renderFixSlips(); }
+        function updateFixDays(idx, val, shouldRender = true) {
+            fixSlipsData[idx].days = parseFloat(val) || 30;
+            saveStorage(shouldRender);
+            if (shouldRender) renderFixSlips();
+        }
+        function updateFixUpadRef(sIdx, uIdx, val, immediate = false) { fixSlipsData[sIdx].upad[uIdx].ref = val; fixSlipsData[sIdx].upad[uIdx].note = val; saveStorage(immediate); }
+        function updateFixUpadDate(sIdx, uIdx, val, immediate = true) { fixSlipsData[sIdx].upad[uIdx].date = val; saveStorage(immediate); }
+        function updateFixUpadAmt(sIdx, uIdx, val, shouldRender = true) {
+            fixSlipsData[sIdx].upad[uIdx].amount = parseFloat(val) || 0;
+            saveStorage(shouldRender);
+            if (shouldRender) renderFixSlips();
+        }
         function addFixDutyRow(sIdx) {
             const slip = fixSlipsData[sIdx];
             if (!slip.duties) slip.duties = [];
             slip.duties.push({ task: "", qty: 1, rate: 0 });
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderFixSlips();
+            saveStorage(true); renderFixSlips();
         }
         function onFixTaskSelectChange(sIdx, dIdx, selectedTask) {
             const slip = fixSlipsData[sIdx];
@@ -2786,25 +2927,27 @@
             const found = ratesData.find(r => r.task && r.task.trim().toLowerCase() === selectedTask.trim().toLowerCase());
             if (found) slip.duties[dIdx].rate = found.rate;
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderFixSlips();
+            saveStorage(true); renderFixSlips();
         }
-        function updateFixDutyTask(sIdx, dIdx, val) {
+        function updateFixDutyTask(sIdx, dIdx, val, immediate = true) {
             const slip = fixSlipsData[sIdx];
             slip.duties[dIdx].task = val;
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
-            saveStorage();
+            saveStorage(immediate);
         }
-        function updateFixDutyQty(sIdx, dIdx, val) {
+        function updateFixDutyQty(sIdx, dIdx, val, shouldRender = true) {
             const slip = fixSlipsData[sIdx];
             slip.duties[dIdx].qty = parseFloat(val) || 0;
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderFixSlips();
+            saveStorage(shouldRender);
+            if (shouldRender) renderFixSlips();
         }
-        function updateFixDutyRate(sIdx, dIdx, val) {
+        function updateFixDutyRate(sIdx, dIdx, val, shouldRender = true) {
             const slip = fixSlipsData[sIdx];
             slip.duties[dIdx].rate = parseFloat(val) || 0;
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
-            saveStorage(); renderFixSlips();
+            saveStorage(shouldRender);
+            if (shouldRender) renderFixSlips();
         }
 
         // ── TOTAL TABLES ──
@@ -3382,7 +3525,18 @@
             await renderPagarYearSelect();
             await loadLocalStorageState();
             await syncAllKhataData(true);
-            await switchTab('rates');
+            let initialTab = 'rates';
+            try {
+                const st = sessionStorage.getItem('pagar_active_tab');
+                if (st && ['rates', 'op_slips', 'op_total', 'fix_total', 'fix_slips', 'pasarvano'].includes(st)) {
+                    initialTab = st;
+                }
+                const sop = parseInt(sessionStorage.getItem('pagar_op_page') || '', 10);
+                if (sop >= 1) opCurrentPage = sop;
+                const sfp = parseInt(sessionStorage.getItem('pagar_fix_page') || '', 10);
+                if (sfp >= 1) fixCurrentPage = sfp;
+            } catch (e) { }
+            await switchTab(initialTab);
 
             let _pendingPagarSync = false;
 

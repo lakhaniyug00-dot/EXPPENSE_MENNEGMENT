@@ -75,7 +75,7 @@
     function isSyncableDataKey(k) {
         if (!k || LOCAL_ONLY_KEYS.has(k)) return false;
         if (k.startsWith('u:') || k.startsWith('auth_') || k.startsWith('app_') || k === 'expense_device_id') return false;
-        return k.startsWith('khata:') || k.startsWith('khata_') || k.startsWith('accounting_') || k.startsWith('active_') || k.startsWith('global_company_name');
+        return k.startsWith('khata:') || k.startsWith('khata_') || k.startsWith('accounting_') || k.startsWith('active_') || k.startsWith('global_company_name') || k === 'pasarvano_hisab_data';
     }
 
     function getDirtyOps(u) {
@@ -703,6 +703,17 @@
             return null;
         },
 
+        markLocalDirty: function (key, value) {
+            const u = getActiveUser();
+            if (!u || !key) return 0;
+            recentLocalWrites.set(key, Date.now());
+            let parsedVal = value;
+            if (typeof value === 'string') {
+                try { parsedVal = JSON.parse(value); } catch (e) { parsedVal = value; }
+            }
+            return markDirtyOp(u, key, 'set', parsedVal);
+        },
+
         set: async function (key, value) {
             const u = getActiveUser();
             if (!u) return false;
@@ -1056,24 +1067,14 @@
 
             // Pagar payroll slips
             if (key.startsWith('khata_pagar_data') && typeof lParsed === 'object' && typeof rParsed === 'object') {
-                const mergeSlips = (rSlips, lSlips) => {
-                    const list = [];
-                    const count = Math.max((rSlips || []).length, (lSlips || []).length, 36);
-                    for (let i = 0; i < count; i++) {
-                        let r = (rSlips && rSlips[i]) ? rSlips[i] : null;
-                        let l = (lSlips && lSlips[i]) ? lSlips[i] : null;
-                        if (r && r.name && delNames.has(r.name.trim().toLowerCase())) r = null;
-                        if (l && l.name && delNames.has(l.name.trim().toLowerCase())) l = null;
-
-                        if (l && l.name && !l.name.startsWith('Operator #') && !l.name.startsWith('Fix Worker #')) {
-                            list.push(l);
-                        } else if (r && r.name && !r.name.startsWith('Operator #') && !r.name.startsWith('Fix Worker #')) {
-                            list.push(r);
-                        } else {
-                            list.push(l || r || { slipNo: i + 1, name: '', duties: [], upad: [] });
+                const filterTombstonedSlips = (slips) => {
+                    if (!Array.isArray(slips)) return [];
+                    return slips.map((s, i) => {
+                        if (!s || (s.name && delNames.has(s.name.trim().toLowerCase()))) {
+                            return { ...(s || {}), slipNo: (s && s.slipNo) || (i + 1), name: '', duties: [], upad: [] };
                         }
-                    }
-                    return list;
+                        return s;
+                    });
                 };
 
                 const cleanDuties = dutiesObj => {
@@ -1087,13 +1088,21 @@
                     return cleaned;
                 };
 
+                // When local device has an edited snapshot (lParsed), preserve its authoritative
+                // slip order/clears and ratesData rather than resurrecting old remote slots.
+                const hasLocalOpSlips = Array.isArray(lParsed.opSlipsData) && lParsed.opSlipsData.length > 0;
+                const hasLocalFixSlips = Array.isArray(lParsed.fixSlipsData) && lParsed.fixSlipsData.length > 0;
+                const hasLocalRates = Array.isArray(lParsed.ratesData);
+
                 return {
                     globalCompanyName: lParsed.globalCompanyName || rParsed.globalCompanyName || 'TAPU FAB',
-                    ratesData: (lParsed.ratesData && lParsed.ratesData.length) ? lParsed.ratesData : (rParsed.ratesData || []),
-                    opSlipsData: mergeSlips(rParsed.opSlipsData, lParsed.opSlipsData),
-                    fixSlipsData: mergeSlips(rParsed.fixSlipsData, lParsed.fixSlipsData),
+                    ratesData: hasLocalRates ? lParsed.ratesData : (rParsed.ratesData || []),
+                    opSlipsData: filterTombstonedSlips(hasLocalOpSlips ? lParsed.opSlipsData : (rParsed.opSlipsData || [])),
+                    fixSlipsData: filterTombstonedSlips(hasLocalFixSlips ? lParsed.fixSlipsData : (rParsed.fixSlipsData || [])),
                     opWorkerDuties: cleanDuties({ ...(rParsed.opWorkerDuties || {}), ...(lParsed.opWorkerDuties || {}) }),
-                    fixWorkerDuties: cleanDuties({ ...(rParsed.fixWorkerDuties || {}), ...(lParsed.fixWorkerDuties || {}) })
+                    fixWorkerDuties: cleanDuties({ ...(rParsed.fixWorkerDuties || {}), ...(lParsed.fixWorkerDuties || {}) }),
+                    excludedOpWorkers: Array.isArray(lParsed.excludedOpWorkers) ? lParsed.excludedOpWorkers : (Array.isArray(rParsed.excludedOpWorkers) ? rParsed.excludedOpWorkers : []),
+                    excludedFixWorkers: Array.isArray(lParsed.excludedFixWorkers) ? lParsed.excludedFixWorkers : (Array.isArray(rParsed.excludedFixWorkers) ? rParsed.excludedFixWorkers : [])
                 };
             }
 
