@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=4.2"></script>
+    <script src="api.js?v=4.3"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -1301,8 +1301,36 @@
             return val;
         }
 
+        function _reclaimPagarLocalSpace() {
+            try {
+                const u = getAuthUser();
+                const prefix = 'u:' + u + ':';
+                const toDel = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const lk = localStorage.key(i);
+                    if (!lk) continue;
+                    if (!lk.startsWith('u:') && !lk.startsWith('auth_') && !lk.startsWith('app_')) {
+                        if (localStorage.getItem(prefix + lk) !== null) toDel.push(lk);
+                    }
+                }
+                toDel.forEach(k => { try { localStorage.removeItem(k); } catch (e) { } });
+            } catch (e) { }
+        }
+
         function userLocalSet(k, v) {
-            localStorage.setItem(getUserStorageKey(k), v);
+            const uk = getUserStorageKey(k);
+            try {
+                localStorage.setItem(uk, v);
+                return true;
+            } catch (e) {
+                try {
+                    _reclaimPagarLocalSpace();
+                    localStorage.setItem(uk, v);
+                    return true;
+                } catch (e2) {
+                    return false;
+                }
+            }
         }
 
         function logout() {
@@ -1338,10 +1366,12 @@
             const uk = getUserStorageKey(k);
             try {
                 if (window.storage) await window.storage.set(uk, v, false);
-                userLocalSet(k, v);
+            } catch (e) { }
+            userLocalSet(k, v);
+            try {
                 if (window.AppAPI) await AppAPI.set(k, v);
                 return true;
-            } catch (e) { userLocalSet(k, v); if (window.AppAPI) await AppAPI.set(k, v); return false; }
+            } catch (e) { return false; }
         };
 
         const getAllKeys = async () => {
@@ -1704,15 +1734,17 @@
             const authU = getAuthUser();
             userLocalSet(`khata_pagar_data_${curY}`, str);
             if (authU === 'valam') {
-                localStorage.setItem(`khata_pagar_data_${curY}`, str);
+                // Clean any stale unprefixed copy so userLocalGet always reads u:valam:* and storage stays lean
+                try { localStorage.removeItem(`khata_pagar_data_${curY}`); } catch (e) { }
             }
             if (globalCompanyName && globalCompanyName.trim()) {
                 userLocalSet('khata:company_name', globalCompanyName);
-                if (authU === 'valam') localStorage.setItem('khata:company_name', globalCompanyName);
             }
             if (updateLegacyKey) {
                 userLocalSet('khata_pagar_data', str);
-                if (authU === 'valam') localStorage.setItem('khata_pagar_data', str);
+                if (authU === 'valam') {
+                    try { localStorage.removeItem('khata_pagar_data'); } catch (e) { }
+                }
             }
             // Mark dirty synchronously so an immediate browser refresh still pushes latest edits to cloud
             if (window.AppAPI && typeof window.AppAPI.markLocalDirty === 'function') {
@@ -1737,8 +1769,9 @@
             _pendingCloudSave = false;
             clearTimeout(_saveStorageTimer);
             _saveStorageTimer = null;
+            const { curY, updateLegacyKey, str } = _buildPagarSavePayload();
+            try { _commitPagarLocalSync(); } catch (e) { }
             try {
-                const { curY, updateLegacyKey, str } = _commitPagarLocalSync();
                 const pushes = [storageSet(`khata_pagar_data_${curY}`, str)];
                 if (updateLegacyKey) {
                     pushes.push(storageSet('khata_pagar_data', str));
@@ -2786,9 +2819,22 @@
 
         function compactSlips(slipsArr, isFix = false) {
             if (!Array.isArray(slipsArr) || !slipsArr.length) return slipsArr;
+            const seenNames = new Set();
             const isFilled = s => s && s.name && s.name.trim() !== '' && !s.name.startsWith('Operator #') && !s.name.startsWith('Fix Worker #');
-            const filled = slipsArr.filter(isFilled);
-            const empty = slipsArr.filter(s => !isFilled(s)).map(s => isFix
+            const filled = [];
+            const extras = [];
+            slipsArr.forEach(s => {
+                if (isFilled(s)) {
+                    const norm = s.name.trim().toLowerCase();
+                    if (!seenNames.has(norm)) {
+                        seenNames.add(norm);
+                        filled.push(s);
+                        return;
+                    }
+                }
+                extras.push(s);
+            });
+            const empty = extras.map(s => isFix
                 ? { ...s, category: 'HELPAR :-', name: '', salary: 0, salaryHistory: [], days: 30, upad: [], duties: [] }
                 : { ...s, name: '', duties: [], upad: [] }
             );

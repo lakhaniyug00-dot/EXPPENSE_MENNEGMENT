@@ -78,6 +78,40 @@
         return k.startsWith('khata:') || k.startsWith('khata_') || k.startsWith('accounting_') || k.startsWith('active_') || k.startsWith('global_company_name') || k === 'pasarvano_hisab_data';
     }
 
+    function _reclaimLocalStorageSpace(u) {
+        if (!u) return;
+        const prefix = `u:${u}:`;
+        const toRemove = [];
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const lk = localStorage.key(i);
+                if (!lk) continue;
+                // Safe to drop redundant unprefixed legacy duplicates when user-scoped copy exists
+                if (!lk.startsWith('u:') && !lk.startsWith('auth_') && !lk.startsWith('app_')) {
+                    if (localStorage.getItem(prefix + lk) !== null) {
+                        toRemove.push(lk);
+                    }
+                }
+            }
+            toRemove.forEach(k => { try { localStorage.removeItem(k); } catch (e) { } });
+        } catch (e) { }
+    }
+
+    function _safeLocalSet(storageKey, strVal) {
+        try {
+            localStorage.setItem(storageKey, strVal);
+            return true;
+        } catch (e) {
+            try {
+                _reclaimLocalStorageSpace(getActiveUser());
+                localStorage.setItem(storageKey, strVal);
+                return true;
+            } catch (e2) {
+                return false;
+            }
+        }
+    }
+
     function getDirtyOps(u) {
         if (!u) return {};
         try {
@@ -96,7 +130,7 @@
             if (!ops || Object.keys(ops).length === 0) {
                 localStorage.removeItem('app_dirty_ops:' + u);
             } else {
-                localStorage.setItem('app_dirty_ops:' + u, JSON.stringify(ops));
+                _safeLocalSet('app_dirty_ops:' + u, JSON.stringify(ops));
             }
         } catch (e) { }
     }
@@ -334,13 +368,29 @@
         if (!Object.keys(items).length && !deletedKeys.length) return;
         try {
             const payload = JSON.stringify({ items, deletedKeys });
-            if (payload.length > 60000) return; // keepalive limit safety; dirtyOps persists in localStorage for next open
-            fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
-                method: 'POST',
-                headers: getHeaders(),
-                body: payload,
-                keepalive: true
-            }).catch(() => { });
+            if (payload.length <= 60000) {
+                fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/batch', {
+                    method: 'POST',
+                    headers: getHeaders(),
+                    body: payload,
+                    keepalive: true
+                }).catch(() => { });
+                return;
+            }
+            // If combined batch > 60KB keepalive limit, send individual dirty items <= 60KB so primary edits still flush
+            Object.keys(items).forEach(k => {
+                try {
+                    const single = JSON.stringify({ value: items[k] });
+                    if (single.length <= 60000) {
+                        fetch(API_BASE + '/api/data/' + encodeURIComponent(u) + '/' + encodeURIComponent(k), {
+                            method: 'POST',
+                            headers: getHeaders(),
+                            body: single,
+                            keepalive: true
+                        }).catch(() => { });
+                    }
+                } catch (e) { }
+            });
         } catch (e) { }
     }
 
@@ -721,9 +771,9 @@
             const prefix = `u:${u}:`;
             recentLocalWrites.set(key, Date.now());
             const strVal = typeof value === 'object' ? JSON.stringify(value) : String(value);
-            localStorage.setItem(prefix + key, strVal);
-            if (u === 'valam') {
-                localStorage.setItem(key, strVal);
+            _safeLocalSet(prefix + key, strVal);
+            if (u === 'valam' && !key.startsWith('khata_pagar_data')) {
+                _safeLocalSet(key, strVal);
             }
 
             // Immediately broadcast to other tabs on this machine
@@ -1154,8 +1204,8 @@
                 const setLocalKey = (k, val) => {
                     const strVal = (val !== null && typeof val === 'object') ? JSON.stringify(val) : String(val);
                     const prev = localStorage.getItem(prefix + k);
-                    localStorage.setItem(prefix + k, strVal);
-                    if (u === 'valam') localStorage.setItem(k, strVal);
+                    _safeLocalSet(prefix + k, strVal);
+                    if (u === 'valam' && !k.startsWith('khata_pagar_data')) _safeLocalSet(k, strVal);
                     if (prev !== strVal) changedKeys.push(k);
                 };
 
@@ -1479,8 +1529,8 @@
                 const applyRemoteVal = (k, val) => {
                     const strVal = (val !== null && typeof val === 'object') ? JSON.stringify(val) : String(val);
                     const prev = localStorage.getItem(prefix + k);
-                    localStorage.setItem(prefix + k, strVal);
-                    if (u === 'valam') localStorage.setItem(k, strVal);
+                    _safeLocalSet(prefix + k, strVal);
+                    if (u === 'valam' && !k.startsWith('khata_pagar_data')) _safeLocalSet(k, strVal);
                     knownKeys.add(k);
                     if (prev !== strVal) appliedKeys.push(k);
                 };
