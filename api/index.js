@@ -8,6 +8,7 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const nodemailer = require('nodemailer');
 const XLSX = require('xlsx');
 const excelSync = require('../excelSync');
 
@@ -68,6 +69,9 @@ const accountSchema = new mongoose.Schema({
     phone: { type: String, default: '' },
     email: { type: String, default: '' },
     pwVersion: { type: Number, default: 1 },
+    otpHash: { type: String, default: '' },
+    otpExpiresAt: { type: Number, default: 0 },
+    otpAttempts: { type: Number, default: 0 },
     createdAt: { type: Date, default: Date.now },
     lastLogin: { type: Date }
 });
@@ -426,6 +430,71 @@ function verifyResetToken(token, username, pwVersion) {
         return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
     } catch (e) { return false; }
 }
+function hashLockOtp(username, otp) {
+    return crypto.createHmac('sha256', AUTH_SECRET).update(`otp:${username}:${String(otp).trim()}`).digest('hex');
+}
+function isOtpEmailConfigured() {
+    if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) return true;
+    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) return true;
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) return true;
+    return false;
+}
+async function sendLockOtpEmail(toEmail, otp, dispName) {
+    const appLabel = dispName || 'Rojmel';
+    const subject = `${appLabel} Password Reset OTP: ${otp}`;
+    const text = `Your ${appLabel} password reset OTP is ${otp}.\n\nThis code is valid for 10 minutes. If you did not request a password reset, please ignore this email.`;
+    const html = `<div style="font-family:Arial,sans-serif;max-width:460px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:14px;background:#ffffff;color:#1e293b;">
+        <h2 style="margin:0 0 8px;font-size:20px;color:#0f172a;">Password Reset OTP</h2>
+        <p style="margin:0 0 18px;font-size:14px;color:#475569;">Use the 6-digit code below to reset the password for <strong>${appLabel}</strong>:</p>
+        <div style="font-size:30px;font-weight:800;letter-spacing:8px;text-align:center;padding:16px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;color:#0f172a;margin-bottom:18px;">${otp}</div>
+        <p style="margin:0;font-size:12px;color:#64748b;">This OTP expires in 10 minutes. If you did not request this, you can safely ignore this email.</p>
+    </div>`;
+
+    if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) {
+        const fromAddr = (process.env.RESEND_FROM || process.env.EMAIL_FROM || 'Rojmel App <onboarding@resend.dev>').trim();
+        const resp = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ from: fromAddr, to: [toEmail], subject, html, text })
+        });
+        if (!resp.ok) {
+            const errBody = await resp.text().catch(() => '');
+            throw new Error(`Resend email failed (${resp.status}): ${errBody.slice(0, 180)}`);
+        }
+        return true;
+    }
+
+    let transporter;
+    let fromAddr;
+    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+        const gUser = process.env.GMAIL_USER.trim();
+        const gPass = String(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+        transporter = nodemailer.createTransport({
+            host: 'smtp.gmail.com',
+            port: 465,
+            secure: true,
+            auth: { user: gUser, pass: gPass }
+        });
+        fromAddr = (process.env.EMAIL_FROM || `"${appLabel} App" <${gUser}>`).trim();
+    } else if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+        const port = Number(process.env.SMTP_PORT || 587);
+        transporter = nodemailer.createTransport({
+            host: process.env.SMTP_HOST.trim(),
+            port,
+            secure: port === 465,
+            auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS }
+        });
+        fromAddr = (process.env.EMAIL_FROM || process.env.SMTP_USER.trim()).trim();
+    } else {
+        throw new Error('No email provider configured.');
+    }
+
+    await transporter.sendMail({ from: fromAddr, to: toEmail, subject, text, html });
+    return true;
+}
 async function getOrCreateLockAccountVercel(rawU) {
     const lower = String(rawU || 'valam').trim().toLowerCase() || 'valam';
     const disp = lower.charAt(0).toUpperCase() + lower.slice(1);
@@ -438,7 +507,7 @@ async function getOrCreateLockAccountVercel(rawU) {
     }
     let acc = memoryAccounts.find(a => a.username.toLowerCase() === lower);
     if (!acc) {
-        acc = { username: lower, displayName: disp, passwordHash: '', salt: '', phone: '', email: '', pwVersion: 1, createdAt: new Date() };
+        acc = { username: lower, displayName: disp, passwordHash: '', salt: '', phone: '', email: '', pwVersion: 1, otpHash: '', otpExpiresAt: 0, otpAttempts: 0, createdAt: new Date() };
         memoryAccounts.push(acc);
     }
     return { acc, isMem: true };
@@ -470,9 +539,8 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
         if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
         const hasPhone = normLockPhone(phone).length >= 6;
         const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
-        if (!hasPhone && !hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number or email address.' });
+        if (!hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid email address (used for Forgot Password OTP).' });
         if (phone && !hasPhone) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
-        if (email && !hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
 
         const { acc, isMem } = await getOrCreateLockAccountVercel(u);
         if (acc.passwordHash) {
@@ -521,17 +589,82 @@ router.post('/auth/lock/unlock', ensureDbAttempt, async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, error: err.message }); }
 });
 
-router.post('/auth/lock/verify-recovery', ensureDbAttempt, async (req, res) => {
+router.post('/auth/lock/send-otp', ensureDbAttempt, async (req, res) => {
     try {
         const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
         const identifier = String(req.body.identifier || req.body.phone || req.body.email || '').trim();
-        const { acc } = await getOrCreateLockAccountVercel(u);
+        const { acc, isMem } = await getOrCreateLockAccountVercel(u);
         if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
+
         const phoneOk = Boolean(acc.phone && phoneMatchesLock(identifier, acc.phone));
         const emailOk = Boolean(acc.email && normLockEmail(identifier) === normLockEmail(acc.email));
         if (!phoneOk && !emailOk) {
             return res.status(401).json({ success: false, error: 'Mobile number or email does not match.' });
         }
+
+        const targetEmail = normLockEmail(acc.email);
+        if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
+            return res.status(400).json({ success: false, error: 'No email address is saved on this account for Email OTP.' });
+        }
+        if (!isOtpEmailConfigured()) {
+            return res.status(503).json({
+                success: false,
+                emailNotConfigured: true,
+                error: 'Email OTP is not configured on the server yet. Add GMAIL_USER + GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Vercel Environment Variables.'
+            });
+        }
+
+        const otp = String(crypto.randomInt(100000, 1000000));
+        await sendLockOtpEmail(targetEmail, otp, acc.displayName || 'Valam');
+
+        acc.otpHash = hashLockOtp(acc.username, otp);
+        acc.otpExpiresAt = Date.now() + 10 * 60 * 1000;
+        acc.otpAttempts = 0;
+        if (!isMem) await acc.save();
+
+        res.json({ success: true, emailMask: maskLockEmail(targetEmail), expiresInMinutes: 10 });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message || 'Failed to send OTP email.' });
+    }
+});
+
+router.post('/auth/lock/verify-otp', ensureDbAttempt, async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const otp = String(req.body.otp || '').replace(/\D/g, '');
+        const { acc, isMem } = await getOrCreateLockAccountVercel(u);
+        if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
+        if (!acc.otpHash || !acc.otpExpiresAt) {
+            return res.status(400).json({ success: false, error: 'Please request an OTP first.' });
+        }
+        if (Date.now() > Number(acc.otpExpiresAt)) {
+            acc.otpHash = '';
+            acc.otpExpiresAt = 0;
+            acc.otpAttempts = 0;
+            if (!isMem) await acc.save();
+            return res.status(401).json({ success: false, error: 'OTP expired. Please request a new OTP.' });
+        }
+        if (Number(acc.otpAttempts || 0) >= 5) {
+            acc.otpHash = '';
+            acc.otpExpiresAt = 0;
+            acc.otpAttempts = 0;
+            if (!isMem) await acc.save();
+            return res.status(429).json({ success: false, error: 'Too many wrong OTP attempts. Please request a new OTP.' });
+        }
+
+        const expected = hashLockOtp(acc.username, otp);
+        const matches = otp.length === 6 && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(acc.otpHash));
+        if (!matches) {
+            acc.otpAttempts = Number(acc.otpAttempts || 0) + 1;
+            if (!isMem) await acc.save();
+            return res.status(401).json({ success: false, error: 'Invalid OTP. Please check the 6-digit code in your email.' });
+        }
+
+        acc.otpHash = '';
+        acc.otpExpiresAt = 0;
+        acc.otpAttempts = 0;
+        if (!isMem) await acc.save();
+
         const resetToken = generateResetToken(acc.username, Number(acc.pwVersion) || 1);
         res.json({ success: true, resetToken });
     } catch (err) { res.status(500).json({ success: false, error: err.message }); }
