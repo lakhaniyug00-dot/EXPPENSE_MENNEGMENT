@@ -74,6 +74,9 @@ const accountSchema = new mongoose.Schema({
     displayName: { type: String, trim: true },
     passwordHash: { type: String, default: '' },
     salt: { type: String, default: '' },
+    phone: { type: String, default: '' },
+    email: { type: String, default: '' },
+    pwVersion: { type: Number, default: 1 },
     createdAt: { type: Date, default: Date.now },
     lastLogin: { type: Date }
 });
@@ -356,6 +359,203 @@ app.delete('/api/auth/accounts/:username', async (req, res) => {
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
     }
+});
+
+// ── App Password Lock & Recovery (Phone + Email) ──
+function normLockPhone(p) { return String(p || '').replace(/\D/g, ''); }
+function phoneMatchesLock(a, b) {
+    const da = normLockPhone(a), db = normLockPhone(b);
+    if (!da || !db) return false;
+    if (da === db) return true;
+    return da.length >= 10 && db.length >= 10 && da.slice(-10) === db.slice(-10);
+}
+function normLockEmail(e) { return String(e || '').trim().toLowerCase(); }
+function maskLockPhone(p) {
+    const d = normLockPhone(p);
+    if (!d) return '';
+    return d.length > 4 ? '••••••' + d.slice(-4) : '••••';
+}
+function maskLockEmail(e) {
+    const s = normLockEmail(e);
+    if (!s || !s.includes('@')) return '';
+    const [u, dom] = s.split('@');
+    return (u.slice(0, 1) || '*') + '***@' + dom;
+}
+function generateResetToken(username, pwVersion) {
+    const exp = Date.now() + 10 * 60 * 1000;
+    const payload = `rst:${username}:${pwVersion}:${exp}:${crypto.randomBytes(8).toString('hex')}`;
+    const sig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
+    return Buffer.from(`${payload}:${sig}`).toString('base64');
+}
+function verifyResetToken(token, username, pwVersion) {
+    if (!token) return false;
+    try {
+        const raw = Buffer.from(token, 'base64').toString('utf8');
+        const parts = raw.split(':');
+        if (parts.length !== 6 || parts[0] !== 'rst') return false;
+        const [kind, u, ver, expStr, rnd, sig] = parts;
+        if (u !== username || Number(ver) !== Number(pwVersion) || Date.now() > Number(expStr)) return false;
+        const payload = `${kind}:${u}:${ver}:${expStr}:${rnd}`;
+        const expected = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
+        return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+    } catch (e) { return false; }
+}
+async function getOrCreateLockAccount(rawU) {
+    const lower = String(rawU || 'valam').trim().toLowerCase() || 'valam';
+    const disp = lower.charAt(0).toUpperCase() + lower.slice(1);
+    if (!isDbConnected) {
+        let acc = localFileDb.accounts.find(a => a.username === lower);
+        if (!acc) {
+            acc = { username: lower, displayName: disp, passwordHash: '', salt: '', phone: '', email: '', pwVersion: 1, createdAt: new Date().toISOString() };
+            localFileDb.accounts.push(acc);
+            saveLocalFileDb();
+        }
+        return { acc, isLocal: true };
+    }
+    let acc = await Account.findOne({ username: lower });
+    if (!acc) {
+        acc = await Account.create({ username: lower, displayName: disp, pwVersion: 1, createdAt: new Date() });
+    }
+    return { acc, isLocal: false };
+}
+
+app.get('/api/auth/lock/status', async (req, res) => {
+    try {
+        const u = (req.query.username || 'valam').trim().toLowerCase() || 'valam';
+        const { acc } = await getOrCreateLockAccount(u);
+        res.json({
+            success: true,
+            username: acc.username,
+            hasPassword: Boolean(acc.passwordHash),
+            pwVersion: Number(acc.pwVersion) || 1,
+            phoneMask: maskLockPhone(acc.phone),
+            emailMask: maskLockEmail(acc.email)
+        });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+app.post('/api/auth/lock/setup', async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const currentPassword = String(req.body.currentPassword || '');
+        const newPassword = String(req.body.newPassword || '').trim();
+        const phone = String(req.body.phone || '').trim();
+        const email = normLockEmail(req.body.email);
+
+        if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
+        if (normLockPhone(phone).length < 6) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
+        if (!email || !email.includes('@') || !email.includes('.')) return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+
+        const { acc, isLocal } = await getOrCreateLockAccount(u);
+        if (acc.passwordHash) {
+            const curOk = currentPassword && hashPassword(currentPassword, acc.salt) === acc.passwordHash;
+            if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+        }
+
+        const salt = crypto.randomBytes(16).toString('hex');
+        acc.salt = salt;
+        acc.passwordHash = hashPassword(newPassword, salt);
+        acc.phone = phone;
+        acc.email = email;
+        acc.pwVersion = (Number(acc.pwVersion) || 1) + 1;
+
+        if (isLocal) saveLocalFileDb();
+        else await acc.save();
+
+        res.json({
+            success: true,
+            token: generateToken(acc.username),
+            hasPassword: true,
+            pwVersion: acc.pwVersion,
+            phoneMask: maskLockPhone(acc.phone),
+            emailMask: maskLockEmail(acc.email)
+        });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+app.post('/api/auth/lock/unlock', async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const password = String(req.body.password || '').trim();
+        const { acc } = await getOrCreateLockAccount(u);
+        if (!acc.passwordHash) {
+            return res.json({ success: true, token: generateToken(acc.username), hasPassword: false, pwVersion: Number(acc.pwVersion) || 1 });
+        }
+        if (!password || hashPassword(password, acc.salt) !== acc.passwordHash) {
+            return res.status(401).json({ success: false, error: 'Incorrect password.' });
+        }
+        res.json({
+            success: true,
+            token: generateToken(acc.username),
+            hasPassword: true,
+            pwVersion: Number(acc.pwVersion) || 1,
+            phoneMask: maskLockPhone(acc.phone),
+            emailMask: maskLockEmail(acc.email)
+        });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+app.post('/api/auth/lock/verify-recovery', async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const phone = String(req.body.phone || '');
+        const email = normLockEmail(req.body.email);
+        const { acc } = await getOrCreateLockAccount(u);
+        if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
+        if (!phoneMatchesLock(phone, acc.phone) || !acc.email || email !== normLockEmail(acc.email)) {
+            return res.status(401).json({ success: false, error: 'Mobile number or email does not match.' });
+        }
+        const resetToken = generateResetToken(acc.username, Number(acc.pwVersion) || 1);
+        res.json({ success: true, resetToken });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+app.post('/api/auth/lock/reset', async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const resetToken = String(req.body.resetToken || '');
+        const newPassword = String(req.body.newPassword || '').trim();
+        if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
+
+        const { acc, isLocal } = await getOrCreateLockAccount(u);
+        if (!verifyResetToken(resetToken, acc.username, Number(acc.pwVersion) || 1)) {
+            return res.status(401).json({ success: false, error: 'Verification expired. Please verify number & email again.' });
+        }
+        const salt = crypto.randomBytes(16).toString('hex');
+        acc.salt = salt;
+        acc.passwordHash = hashPassword(newPassword, salt);
+        acc.pwVersion = (Number(acc.pwVersion) || 1) + 1;
+        if (isLocal) saveLocalFileDb();
+        else await acc.save();
+
+        res.json({
+            success: true,
+            token: generateToken(acc.username),
+            hasPassword: true,
+            pwVersion: acc.pwVersion,
+            phoneMask: maskLockPhone(acc.phone),
+            emailMask: maskLockEmail(acc.email)
+        });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+app.post('/api/auth/lock/disable', async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const currentPassword = String(req.body.currentPassword || '').trim();
+        const { acc, isLocal } = await getOrCreateLockAccount(u);
+        if (acc.passwordHash) {
+            if (!currentPassword || hashPassword(currentPassword, acc.salt) !== acc.passwordHash) {
+                return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+            }
+        }
+        acc.passwordHash = '';
+        acc.salt = '';
+        acc.pwVersion = (Number(acc.pwVersion) || 1) + 1;
+        if (isLocal) saveLocalFileDb();
+        else await acc.save();
+        res.json({ success: true, hasPassword: false, pwVersion: acc.pwVersion });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
 });
 
 // Accounts: Get all accounts

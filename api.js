@@ -1636,18 +1636,24 @@
             if (isBackendActive) {
                 this.updateStatusBadge(isDbConnected ? 'synced' : 'offline');
             }
+            if (typeof updateHeaderLockBtn === 'function') updateHeaderLockBtn();
         },
 
         init: async function () {
             // Auto ensure Valam is set if no user
             getActiveUser();
 
+            // Check & enforce local device lock immediately before data renders
+            if (typeof enforceInitialLockShield === 'function') enforceInitialLockShield();
+
             // Render modal and widget
             renderAccountWidget();
             renderAccountModal();
+            if (typeof ensureHeaderLockBtn === 'function') ensureHeaderLockBtn();
             this.updateUi();
 
             await this._probeAndConnect();
+            if (typeof syncServerLockStatus === 'function') await syncServerLockStatus();
 
             if (initPromiseResolve) {
                 initPromiseResolve(true);
@@ -2412,9 +2418,17 @@
 
                 <div id="modal-alert" style="display:none; padding:8px 12px; border-radius:8px; font-size:13px; font-weight:600; margin-bottom:12px;"></div>
 
-                <div id="modal-accounts-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; max-height:280px; overflow-y:auto; padding:2px;"></div>
+                <div id="modal-accounts-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; max-height:240px; overflow-y:auto; padding:2px;"></div>
 
-                <div style="margin-top:16px; padding-top:12px; border-top:1px dashed #d9c98a; font-size:12.5px; color:#6b5d2a; text-align:center;">
+                <div id="modal-security-bar" style="margin-top:14px; padding:12px; background:#f8f5eb; border:1.5px solid #dfd3a7; border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                    <div style="min-width:0;">
+                        <div style="font-size:13px; font-weight:800; color:#1a3a8a;">🔐 App Password &amp; Recovery</div>
+                        <div id="modal-security-status" style="font-size:11.5px; color:#5a5030; margin-top:2px;">Checking lock status...</div>
+                    </div>
+                    <div id="modal-security-actions" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+                </div>
+
+                <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #d9c98a; font-size:12.5px; color:#6b5d2a; text-align:center;">
                     🔒 Isolated workspace &amp; real-time sync for each account across all devices.
                 </div>
             </div>
@@ -2539,6 +2553,7 @@
         if (overlay) {
             overlay.style.display = 'flex';
             renderModalChips();
+            if (typeof refreshModalSecurityBar === 'function') refreshModalSecurityBar();
         }
     }
 
@@ -2548,9 +2563,556 @@
         manageMode = false;
     }
 
+    // ── INSTAGRAM-STYLE APP PASSWORD LOCK & RECOVERY (TRUSTED PER-DEVICE) ──
+    function _getLockMetaKey(u) { return 'app_lock_meta:' + u; }
+    function _getLockTrustKey(u) { return 'app_lock_trust:' + u; }
+    function _getLockOfflineKey(u) { return 'app_lock_offline:' + u; }
+    function _getLockDismissKey(u) { return 'app_lock_setup_dismissed:' + u; }
+
+    function _readJsonLocal(k) {
+        try {
+            const raw = localStorage.getItem(k);
+            return raw ? JSON.parse(raw) : null;
+        } catch (e) { return null; }
+    }
+
+    function _readLockMeta(u) {
+        return _readJsonLocal(_getLockMetaKey(u)) || { hasPassword: false, pwVersion: 1, phoneMask: '', emailMask: '' };
+    }
+
+    function _saveLockMeta(u, meta) {
+        _safeLocalSet(_getLockMetaKey(u), JSON.stringify({
+            hasPassword: Boolean(meta && meta.hasPassword),
+            pwVersion: Number(meta && meta.pwVersion) || 1,
+            phoneMask: (meta && meta.phoneMask) || '',
+            emailMask: (meta && meta.emailMask) || ''
+        }));
+    }
+
+    function _isDeviceTrustedForMeta(u, meta) {
+        if (!meta || !meta.hasPassword) return true;
+        const reqVer = Number(meta.pwVersion) || 1;
+        const localTrust = _readJsonLocal(_getLockTrustKey(u));
+        if (localTrust && localTrust.deviceId === deviceId && Number(localTrust.pwVersion) === reqVer) {
+            return true;
+        }
+        try {
+            const sessRaw = sessionStorage.getItem(_getLockTrustKey(u));
+            if (sessRaw) {
+                const st = JSON.parse(sessRaw);
+                if (st && st.deviceId === deviceId && Number(st.pwVersion) === reqVer) return true;
+            }
+        } catch (e) { }
+        return false;
+    }
+
+    function _trustCurrentDevice(u, pwVersion, remember = true) {
+        const payload = JSON.stringify({ deviceId, pwVersion: Number(pwVersion) || 1, trustedAt: Date.now() });
+        if (remember) {
+            _safeLocalSet(_getLockTrustKey(u), payload);
+        } else {
+            try { localStorage.removeItem(_getLockTrustKey(u)); } catch (e) { }
+        }
+        try { sessionStorage.setItem(_getLockTrustKey(u), payload); } catch (e) { }
+    }
+
+    function _clearDeviceTrust(u) {
+        try { localStorage.removeItem(_getLockTrustKey(u)); } catch (e) { }
+        try { sessionStorage.removeItem(_getLockTrustKey(u)); } catch (e) { }
+    }
+
+    function _normPhoneSimple(p) { return String(p || '').replace(/\D/g, ''); }
+    function _phoneMatchSimple(a, b) {
+        const da = _normPhoneSimple(a), db = _normPhoneSimple(b);
+        if (!da || !db) return false;
+        if (da === db) return true;
+        return da.length >= 10 && db.length >= 10 && da.slice(-10) === db.slice(-10);
+    }
+    function _maskPhoneClient(p) {
+        const d = _normPhoneSimple(p);
+        return d ? (d.length > 4 ? '••••••' + d.slice(-4) : '••••') : '';
+    }
+    function _maskEmailClient(e) {
+        const s = String(e || '').trim().toLowerCase();
+        if (!s || !s.includes('@')) return '';
+        const [u, dom] = s.split('@');
+        return (u.slice(0, 1) || '*') + '***@' + dom;
+    }
+
+    async function _offlineDigest(text, salt) {
+        const raw = String(salt || '') + ':' + String(text || '');
+        if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+            try {
+                const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+                return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+            } catch (e) { }
+        }
+        let h = 2166136261;
+        for (let i = 0; i < raw.length; i++) {
+            h ^= raw.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return 'fnv_' + (h >>> 0).toString(16);
+    }
+
+    function _ensureLockOverlayElement() {
+        let ov = document.getElementById('app-lock-overlay');
+        if (ov) return ov;
+        ov = document.createElement('div');
+        ov.id = 'app-lock-overlay';
+        ov.style.cssText = 'display:none; position:fixed; inset:0; z-index:9999999; background:rgba(245,243,238,0.96); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); align-items:center; justify-content:center; padding:18px; font-family:"Inter",-apple-system,sans-serif;';
+        document.body.appendChild(ov);
+        return ov;
+    }
+
+    function _closeLockOverlay() {
+        const ov = document.getElementById('app-lock-overlay');
+        if (ov) ov.style.display = 'none';
+    }
+
+    let _activeResetToken = '';
+
+    function openLockOverlay(mode = 'unlock', customMsg = '') {
+        const u = getActiveUser();
+        const disp = capitalize(u);
+        const meta = _readLockMeta(u);
+        const ov = _ensureLockOverlayElement();
+        ov.style.display = 'flex';
+
+        const inpCss = 'width:100%; box-sizing:border-box; padding:11px 13px; border:1.5px solid #d5ceb8; border-radius:10px; font-size:14.5px; font-weight:600; outline:none; background:#fff; color:#1A1A1A; font-family:inherit;';
+        const btnPrimary = 'width:100%; padding:12px; border:none; border-radius:10px; background:#1A1A1A; color:#fff; font-size:14.5px; font-weight:800; cursor:pointer; margin-top:6px;';
+
+        let bodyHtml = '';
+        if (mode === 'checking') {
+            bodyHtml = `
+                <div style="text-align:center; padding:18px 8px;">
+                    <div style="font-size:36px; margin-bottom:10px;">🔐</div>
+                    <div style="font-size:18px; font-weight:800; color:#1A1A1A;">Checking Security Lock…</div>
+                    <div style="font-size:13px; color:#5A5A5A; margin-top:6px;">Verifying ${escapeHtml(disp)} device access</div>
+                </div>`;
+        } else if (mode === 'setup' || mode === 'change') {
+            const isChange = mode === 'change' && meta.hasPassword;
+            bodyHtml = `
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 ${isChange ? 'Change App Password' : 'Set App Password'}</div>
+                    ${(!meta.hasPassword || _isDeviceTrustedForMeta(u, meta)) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
+                </div>
+                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password, mobile number &amp; email once for Forgot Password recovery. This device stays remembered.</div>
+                ${isChange ? '<div style="margin-bottom:10px;"><label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CURRENT PASSWORD</label><input id="lock-cur-pw" type="password" placeholder="Enter current password" style="' + inpCss + '" autocomplete="current-password"></div>' : ''}
+                <div style="margin-bottom:10px;">
+                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">${isChange ? 'NEW PASSWORD' : 'PASSWORD'} (MIN 4 CHARS)</label>
+                    <div style="position:relative;">
+                        <input id="lock-new-pw" type="password" placeholder="Enter password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
+                        <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                    </div>
+                </div>
+                <div style="margin-bottom:10px;">
+                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM PASSWORD</label>
+                    <input id="lock-conf-pw" type="password" placeholder="Re-enter password" style="${inpCss}" autocomplete="new-password">
+                </div>
+                <div style="margin-bottom:10px;">
+                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER (FOR FORGOT PASSWORD)</label>
+                    <input id="lock-phone" type="tel" placeholder="e.g. 9876543210" style="${inpCss}">
+                </div>
+                <div style="margin-bottom:10px;">
+                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 EMAIL ADDRESS (FOR FORGOT PASSWORD)</label>
+                    <input id="lock-email" type="email" placeholder="e.g. name@gmail.com" style="${inpCss}">
+                </div>
+                <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
+                <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Remember This Device</button>
+                ${!meta.hasPassword ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}
+                ${isChange ? '<div style="text-align:center; margin-top:10px;"><button id="lock-disable-btn" type="button" style="background:none;border:none;color:#C24E1E;font-size:12px;font-weight:700;cursor:pointer;">Turn Off Password Lock</button></div>' : ''}`;
+        } else if (mode === 'forgot') {
+            const hintParts = [];
+            if (meta.phoneMask) hintParts.push('📱 ' + meta.phoneMask);
+            if (meta.emailMask) hintParts.push('📧 ' + meta.emailMask);
+            bodyHtml = `
+                <div style="font-size:20px; font-weight:800; color:#1A1A1A; margin-bottom:4px;">🔑 Forgot Password</div>
+                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter the registered mobile number &amp; email to reset your password (like Instagram recovery).</div>
+                ${hintParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: ' + escapeHtml(hintParts.join('  ·  ')) + '</div>' : ''}
+                <div id="lock-forgot-step1">
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">MOBILE NUMBER</label>
+                        <input id="lock-rec-phone" type="tel" placeholder="Enter registered mobile number" style="${inpCss}">
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">EMAIL ADDRESS</label>
+                        <input id="lock-rec-email" type="email" placeholder="Enter registered email" style="${inpCss}">
+                    </div>
+                    <button id="lock-rec-verify-btn" type="button" style="${btnPrimary}">Verify Number &amp; Email</button>
+                </div>
+                <div id="lock-forgot-step2" style="display:none;">
+                    <div style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ Verified! Enter your new password below.</div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">NEW PASSWORD</label>
+                        <input id="lock-reset-pw" type="password" placeholder="Enter new password" style="${inpCss}" autocomplete="new-password">
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM NEW PASSWORD</label>
+                        <input id="lock-reset-conf" type="password" placeholder="Re-enter new password" style="${inpCss}" autocomplete="new-password">
+                    </div>
+                    <button id="lock-reset-submit" type="button" style="${btnPrimary}">Save New Password &amp; Unlock</button>
+                </div>
+                <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-top:8px;"></div>
+                <div style="text-align:center; margin-top:12px;">
+                    <button id="lock-back-unlock" type="button" style="background:none;border:none;color:#1a3a8a;font-size:13px;font-weight:700;cursor:pointer;">← Back to Password</button>
+                </div>`;
+        } else {
+            bodyHtml = `
+                <div style="text-align:center; margin-bottom:14px;">
+                    <div style="width:52px;height:52px;border-radius:14px;background:#0F172A;color:#fff;font-size:22px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px;">${escapeHtml(disp.charAt(0).toUpperCase())}</div>
+                    <div style="font-size:20px; font-weight:800; color:#1A1A1A;">${escapeHtml(disp)} · Enter Password</div>
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-top:3px;">Enter password once to keep this device logged in.</div>
+                </div>
+                ${customMsg ? '<div style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">' + escapeHtml(customMsg) + '</div>' : ''}
+                <div style="margin-bottom:10px;">
+                    <div style="position:relative;">
+                        <input id="lock-unlock-pw" type="password" placeholder="Enter password" style="${inpCss}padding-right:42px;" autocomplete="current-password">
+                        <button type="button" data-toggle-pw="lock-unlock-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                    </div>
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:#333;margin-bottom:10px;cursor:pointer;">
+                    <input id="lock-remember-chk" type="checkbox" checked style="width:16px;height:16px;accent-color:#3D7A5A;">
+                    <span>Remember this device (don't ask again here)</span>
+                </label>
+                <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
+                <button id="lock-unlock-submit" type="button" style="${btnPrimary}">🔓 Unlock</button>
+                <div style="text-align:center; margin-top:12px;">
+                    <button id="lock-forgot-btn" type="button" style="background:none;border:none;color:#1a3a8a;font-size:13px;font-weight:700;cursor:pointer;">Forgot Password?</button>
+                </div>`;
+        }
+
+        ov.innerHTML = `<div style="background:#FFFFFF; border:1.5px solid #dfd7c4; border-radius:20px; padding:24px; width:min(420px, 95vw); max-height:92vh; overflow-y:auto; box-shadow:0 24px 70px rgba(0,0,0,0.22);">${bodyHtml}</div>`;
+
+        const showErr = (msg) => {
+            const el = document.getElementById('lock-err');
+            if (el) { el.textContent = msg; el.style.display = 'block'; }
+        };
+
+        ov.querySelectorAll('[data-toggle-pw]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const target = document.getElementById(btn.getAttribute('data-toggle-pw'));
+                if (target) target.type = target.type === 'password' ? 'text' : 'password';
+            });
+        });
+
+        const closeBtn = document.getElementById('lock-close-btn');
+        if (closeBtn) closeBtn.addEventListener('click', _closeLockOverlay);
+
+        const skipBtn = document.getElementById('lock-skip-btn');
+        if (skipBtn) skipBtn.addEventListener('click', () => {
+            _safeLocalSet(_getLockDismissKey(u), '1');
+            _closeLockOverlay();
+        });
+
+        if (mode === 'setup' || mode === 'change') {
+            setTimeout(() => {
+                const first = document.getElementById('lock-cur-pw') || document.getElementById('lock-new-pw');
+                if (first) first.focus();
+            }, 40);
+            const submitSetup = async () => {
+                const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
+                const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
+                const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
+                const phone = (document.getElementById('lock-phone')?.value || '').trim();
+                const email = (document.getElementById('lock-email')?.value || '').trim().toLowerCase();
+                if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
+                if (newPw !== confPw) return showErr('Passwords do not match.');
+                if (_normPhoneSimple(phone).length < 6) return showErr('Please enter a valid mobile number.');
+                if (!email.includes('@') || !email.includes('.')) return showErr('Please enter a valid email address.');
+
+                if (isBackendActive) {
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/setup', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ username: u, currentPassword: curPw, newPassword: newPw, phone, email })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success) return showErr(d.error || 'Could not save password.');
+                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                        _saveLockMeta(u, d);
+                        _trustCurrentDevice(u, d.pwVersion, true);
+                    } catch (e) { return showErr('Network error saving password.'); }
+                } else {
+                    const off = _readJsonLocal(_getLockOfflineKey(u));
+                    if (off && off.pwHashHex) {
+                        const curHash = await _offlineDigest(curPw, off.salt);
+                        if (curHash !== off.pwHashHex) return showErr('Current password is incorrect.');
+                    }
+                    const salt = 'off_' + Date.now();
+                    const pwVersion = ((off && Number(off.pwVersion)) || 1) + 1;
+                    const offRec = {
+                        salt,
+                        pwHashHex: await _offlineDigest(newPw, salt),
+                        phone,
+                        email,
+                        pwVersion,
+                        phoneMask: _maskPhoneClient(phone),
+                        emailMask: _maskEmailClient(email)
+                    };
+                    _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(offRec));
+                    _saveLockMeta(u, { hasPassword: true, pwVersion, phoneMask: offRec.phoneMask, emailMask: offRec.emailMask });
+                    _trustCurrentDevice(u, pwVersion, true);
+                }
+                updateHeaderLockBtn();
+                _closeLockOverlay();
+                showNotificationToast('🔐 Password saved & this device remembered!');
+            };
+            document.getElementById('lock-setup-submit')?.addEventListener('click', submitSetup);
+
+            document.getElementById('lock-disable-btn')?.addEventListener('click', async () => {
+                const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
+                if (!curPw) return showErr('Enter current password first to turn off lock.');
+                if (isBackendActive) {
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/disable', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ username: u, currentPassword: curPw })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success) return showErr(d.error || 'Incorrect password.');
+                        _saveLockMeta(u, d);
+                    } catch (e) { return showErr('Network error.'); }
+                } else {
+                    const off = _readJsonLocal(_getLockOfflineKey(u));
+                    if (off && off.pwHashHex && (await _offlineDigest(curPw, off.salt)) !== off.pwHashHex) return showErr('Incorrect password.');
+                    try { localStorage.removeItem(_getLockOfflineKey(u)); } catch (e) { }
+                    _saveLockMeta(u, { hasPassword: false, pwVersion: 1, phoneMask: '', emailMask: '' });
+                }
+                _clearDeviceTrust(u);
+                updateHeaderLockBtn();
+                _closeLockOverlay();
+                showNotificationToast('🔓 Password lock turned off.');
+            });
+        } else if (mode === 'forgot') {
+            setTimeout(() => document.getElementById('lock-rec-phone')?.focus(), 40);
+            document.getElementById('lock-back-unlock')?.addEventListener('click', () => openLockOverlay('unlock'));
+            document.getElementById('lock-rec-verify-btn')?.addEventListener('click', async () => {
+                const phone = (document.getElementById('lock-rec-phone')?.value || '').trim();
+                const email = (document.getElementById('lock-rec-email')?.value || '').trim().toLowerCase();
+                if (!phone || !email) return showErr('Enter both mobile number and email.');
+                if (isBackendActive) {
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/verify-recovery', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ username: u, phone, email })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success || !d.resetToken) return showErr(d.error || 'Mobile number or email does not match.');
+                        _activeResetToken = d.resetToken;
+                    } catch (e) { return showErr('Network error verifying details.'); }
+                } else {
+                    const off = _readJsonLocal(_getLockOfflineKey(u));
+                    if (!off || !_phoneMatchSimple(phone, off.phone) || email !== String(off.email || '').toLowerCase()) {
+                        return showErr('Mobile number or email does not match.');
+                    }
+                    _activeResetToken = 'offline_ok';
+                }
+                document.getElementById('lock-err').style.display = 'none';
+                document.getElementById('lock-forgot-step1').style.display = 'none';
+                document.getElementById('lock-forgot-step2').style.display = 'block';
+                setTimeout(() => document.getElementById('lock-reset-pw')?.focus(), 40);
+            });
+
+            document.getElementById('lock-reset-submit')?.addEventListener('click', async () => {
+                const newPw = (document.getElementById('lock-reset-pw')?.value || '').trim();
+                const confPw = (document.getElementById('lock-reset-conf')?.value || '').trim();
+                if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
+                if (newPw !== confPw) return showErr('Passwords do not match.');
+                if (isBackendActive) {
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/reset', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ username: u, resetToken: _activeResetToken, newPassword: newPw })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success) return showErr(d.error || 'Reset failed.');
+                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                        _saveLockMeta(u, d);
+                        _trustCurrentDevice(u, d.pwVersion, true);
+                    } catch (e) { return showErr('Network error resetting password.'); }
+                } else {
+                    const off = _readJsonLocal(_getLockOfflineKey(u)) || {};
+                    const salt = 'off_' + Date.now();
+                    off.salt = salt;
+                    off.pwHashHex = await _offlineDigest(newPw, salt);
+                    off.pwVersion = (Number(off.pwVersion) || 1) + 1;
+                    _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(off));
+                    _saveLockMeta(u, { hasPassword: true, pwVersion: off.pwVersion, phoneMask: off.phoneMask || '', emailMask: off.emailMask || '' });
+                    _trustCurrentDevice(u, off.pwVersion, true);
+                }
+                _activeResetToken = '';
+                updateHeaderLockBtn();
+                _closeLockOverlay();
+                showNotificationToast('✅ Password reset & this device unlocked!');
+            });
+        } else if (mode === 'unlock') {
+            setTimeout(() => document.getElementById('lock-unlock-pw')?.focus(), 40);
+            const doUnlock = async () => {
+                const pw = (document.getElementById('lock-unlock-pw')?.value || '').trim();
+                const remember = Boolean(document.getElementById('lock-remember-chk')?.checked);
+                if (!pw) return showErr('Please enter your password.');
+                if (isBackendActive) {
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/unlock', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ username: u, password: pw })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success) return showErr(d.error || 'Incorrect password.');
+                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                        _saveLockMeta(u, d);
+                        _trustCurrentDevice(u, d.pwVersion, remember);
+                    } catch (e) {
+                        const off = _readJsonLocal(_getLockOfflineKey(u));
+                        if (off && off.pwHashHex && (await _offlineDigest(pw, off.salt)) === off.pwHashHex) {
+                            _trustCurrentDevice(u, off.pwVersion || meta.pwVersion, remember);
+                        } else {
+                            return showErr('Incorrect password or server unreachable.');
+                        }
+                    }
+                } else {
+                    const off = _readJsonLocal(_getLockOfflineKey(u));
+                    if (!off || (await _offlineDigest(pw, off.salt)) !== off.pwHashHex) {
+                        return showErr('Incorrect password.');
+                    }
+                    _trustCurrentDevice(u, off.pwVersion || meta.pwVersion, remember);
+                }
+                updateHeaderLockBtn();
+                _closeLockOverlay();
+                showNotificationToast(remember ? '🔓 Unlocked & device remembered!' : '🔓 Unlocked for this session!');
+            };
+            document.getElementById('lock-unlock-submit')?.addEventListener('click', doUnlock);
+            document.getElementById('lock-unlock-pw')?.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); doUnlock(); }
+            });
+            document.getElementById('lock-forgot-btn')?.addEventListener('click', () => openLockOverlay('forgot'));
+        }
+    }
+
+    function enforceInitialLockShield() {
+        const u = getActiveUser();
+        const rawMeta = localStorage.getItem(_getLockMetaKey(u));
+        if (!rawMeta) {
+            // Fresh device / cleared browser storage: hold shield until server tells us if a password exists
+            openLockOverlay('checking');
+            return;
+        }
+        const meta = _readLockMeta(u);
+        if (meta.hasPassword && !_isDeviceTrustedForMeta(u, meta)) {
+            openLockOverlay('unlock');
+        }
+    }
+
+    async function syncServerLockStatus() {
+        const u = getActiveUser();
+        if (isBackendActive) {
+            try {
+                const res = await fetchWithTimeout(API_BASE + '/api/auth/lock/status?username=' + encodeURIComponent(u) + '&_t=' + Date.now(), { cache: 'no-store' }, 8000);
+                if (res.ok) {
+                    const d = await res.json();
+                    if (d && d.success) {
+                        _saveLockMeta(u, d);
+                        if (d.hasPassword) {
+                            if (!_isDeviceTrustedForMeta(u, d)) {
+                                openLockOverlay('unlock');
+                            } else {
+                                _closeLockOverlay();
+                            }
+                            updateHeaderLockBtn();
+                            return;
+                        }
+                    }
+                }
+            } catch (e) { }
+        }
+        const meta = _readLockMeta(u);
+        if (meta.hasPassword && !_isDeviceTrustedForMeta(u, meta)) {
+            openLockOverlay('unlock');
+        } else if (!meta.hasPassword && !localStorage.getItem(_getLockDismissKey(u))) {
+            // On true first visit (no password configured yet), show setup once cleanly:
+            openLockOverlay('setup');
+        } else {
+            _closeLockOverlay();
+        }
+        updateHeaderLockBtn();
+    }
+
+    function lockThisDevice() {
+        const u = getActiveUser();
+        const meta = _readLockMeta(u);
+        closeAccountModal();
+        if (!meta.hasPassword) {
+            openLockOverlay('setup');
+            return;
+        }
+        _clearDeviceTrust(u);
+        openLockOverlay('unlock');
+    }
+
+    function ensureHeaderLockBtn() {
+        if (document.getElementById('app-lock-header-btn')) return;
+        const container = document.getElementById('account-actions') || document.querySelector('.top-right');
+        if (!container) return;
+        const btn = document.createElement('button');
+        btn.id = 'app-lock-header-btn';
+        btn.type = 'button';
+        btn.style.cssText = 'background:#FDF5E6; border:1.5px solid #d4b97c; border-radius:999px; padding:5px 12px; cursor:pointer; color:#7c5210; font-family:"Inter",sans-serif; font-size:13px; font-weight:700; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;';
+        btn.addEventListener('click', () => {
+            const u = getActiveUser();
+            const meta = _readLockMeta(u);
+            if (meta.hasPassword) lockThisDevice();
+            else openLockOverlay('setup');
+        });
+        container.appendChild(btn);
+        updateHeaderLockBtn();
+    }
+
+    function updateHeaderLockBtn() {
+        const btn = document.getElementById('app-lock-header-btn');
+        if (!btn) return;
+        const u = getActiveUser();
+        const meta = _readLockMeta(u);
+        if (meta.hasPassword) {
+            btn.textContent = '🔒 Lock';
+            btn.title = 'Lock this device (require password on next open)';
+        } else {
+            btn.textContent = '🔐 Password';
+            btn.title = 'Set App Password & Recovery Number/Email';
+        }
+    }
+
+    function refreshModalSecurityBar() {
+        const u = getActiveUser();
+        const meta = _readLockMeta(u);
+        const st = document.getElementById('modal-security-status');
+        const act = document.getElementById('modal-security-actions');
+        if (!st || !act) return;
+        if (meta.hasPassword) {
+            const hint = [meta.phoneMask, meta.emailMask].filter(Boolean).join(' · ');
+            st.textContent = '✅ Password active (this device remembered)' + (hint ? ' — ' + hint : '');
+            act.innerHTML = `
+                <button id="sec-change-btn" type="button" style="background:#fff;border:1.5px solid #1a3a8a;color:#1a3a8a;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">🔑 Change</button>
+                <button id="sec-lock-btn" type="button" style="background:#1A1A1A;border:none;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">🔒 Lock Now</button>`;
+            document.getElementById('sec-change-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('change'); });
+            document.getElementById('sec-lock-btn')?.addEventListener('click', lockThisDevice);
+        } else {
+            st.textContent = '⚠️ No password set yet — add password, mobile & email';
+            act.innerHTML = `<button id="sec-setup-btn" type="button" style="background:#3D7A5A;border:none;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">🔐 Set Password</button>`;
+            document.getElementById('sec-setup-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('setup'); });
+        }
+    }
+
     // Expose helpers globally
     window.openAccountModal = openAccountModal;
     window.closeAccountModal = closeAccountModal;
+    window.openLockModal = openLockOverlay;
+    window.lockThisDevice = lockThisDevice;
     window.AppAPI = AppAPI;
 
     // Auto-init
