@@ -1268,6 +1268,7 @@
     </main>
 
     <script>
+        const $ = id => document.getElementById(id);
         const rupee = n => '₹' + Math.abs(Math.round(n || 0)).toLocaleString('en-IN');
 
         /* ── AUTH & USER SCOPING ── */
@@ -1495,7 +1496,7 @@
         }
 
         async function renderPagarYearSelect() {
-            const sel = $('pagarYearSelect');
+            const sel = document.getElementById('pagarYearSelect');
             if (!sel) return;
             const cur = getActiveYear();
             const records = getYearsRecordsListSync();
