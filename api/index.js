@@ -468,8 +468,11 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
         const email = normLockEmail(req.body.email);
 
         if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
-        if (normLockPhone(phone).length < 6) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
-        if (!email || !email.includes('@') || !email.includes('.')) return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+        const hasPhone = normLockPhone(phone).length >= 6;
+        const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
+        if (!hasPhone && !hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number or email address.' });
+        if (phone && !hasPhone) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
+        if (email && !hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
 
         const { acc, isMem } = await getOrCreateLockAccountVercel(u);
         if (acc.passwordHash) {
@@ -521,11 +524,12 @@ router.post('/auth/lock/unlock', ensureDbAttempt, async (req, res) => {
 router.post('/auth/lock/verify-recovery', ensureDbAttempt, async (req, res) => {
     try {
         const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
-        const phone = String(req.body.phone || '');
-        const email = normLockEmail(req.body.email);
+        const identifier = String(req.body.identifier || req.body.phone || req.body.email || '').trim();
         const { acc } = await getOrCreateLockAccountVercel(u);
         if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
-        if (!phoneMatchesLock(phone, acc.phone) || !acc.email || email !== normLockEmail(acc.email)) {
+        const phoneOk = Boolean(acc.phone && phoneMatchesLock(identifier, acc.phone));
+        const emailOk = Boolean(acc.email && normLockEmail(identifier) === normLockEmail(acc.email));
+        if (!phoneOk && !emailOk) {
             return res.status(401).json({ success: false, error: 'Mobile number or email does not match.' });
         }
         const resetToken = generateResetToken(acc.username, Number(acc.pwVersion) || 1);

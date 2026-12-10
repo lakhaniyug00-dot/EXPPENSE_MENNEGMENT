@@ -2728,18 +2728,14 @@
             if (meta.emailMask) hintParts.push('📧 ' + meta.emailMask);
             bodyHtml = `
                 <div style="font-size:20px; font-weight:800; color:#1A1A1A; margin-bottom:4px;">🔑 Forgot Password</div>
-                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter the registered mobile number &amp; email to reset your password (like Instagram recovery).</div>
-                ${hintParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: ' + escapeHtml(hintParts.join('  ·  ')) + '</div>' : ''}
+                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter your registered mobile number <b>OR</b> email address to reset your password.</div>
+                ${hintParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: ' + escapeHtml(hintParts.join('  or  ')) + '</div>' : ''}
                 <div id="lock-forgot-step1">
                     <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">MOBILE NUMBER</label>
-                        <input id="lock-rec-phone" type="tel" placeholder="Enter registered mobile number" style="${inpCss}">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER OR 📧 EMAIL ADDRESS</label>
+                        <input id="lock-rec-identifier" type="text" placeholder="Enter mobile number or email" style="${inpCss}" autocomplete="off">
                     </div>
-                    <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">EMAIL ADDRESS</label>
-                        <input id="lock-rec-email" type="email" placeholder="Enter registered email" style="${inpCss}">
-                    </div>
-                    <button id="lock-rec-verify-btn" type="button" style="${btnPrimary}">Verify Number &amp; Email</button>
+                    <button id="lock-rec-verify-btn" type="button" style="${btnPrimary}">Verify &amp; Continue</button>
                 </div>
                 <div id="lock-forgot-step2" style="display:none;">
                     <div style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ Verified! Enter your new password below.</div>
@@ -2818,8 +2814,11 @@
                 const email = (document.getElementById('lock-email')?.value || '').trim().toLowerCase();
                 if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
                 if (newPw !== confPw) return showErr('Passwords do not match.');
-                if (_normPhoneSimple(phone).length < 6) return showErr('Please enter a valid mobile number.');
-                if (!email.includes('@') || !email.includes('.')) return showErr('Please enter a valid email address.');
+                const hasPhone = _normPhoneSimple(phone).length >= 6;
+                const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
+                if (!hasPhone && !hasEmail) return showErr('Please enter a mobile number or email address.');
+                if (phone && !hasPhone) return showErr('Please enter a valid mobile number.');
+                if (email && !hasEmail) return showErr('Please enter a valid email address.');
 
                 if (isBackendActive) {
                     try {
@@ -2887,18 +2886,17 @@
                 showNotificationToast('🔓 Password lock turned off.');
             });
         } else if (mode === 'forgot') {
-            setTimeout(() => document.getElementById('lock-rec-phone')?.focus(), 40);
+            setTimeout(() => document.getElementById('lock-rec-identifier')?.focus(), 40);
             document.getElementById('lock-back-unlock')?.addEventListener('click', () => openLockOverlay('unlock'));
-            document.getElementById('lock-rec-verify-btn')?.addEventListener('click', async () => {
-                const phone = (document.getElementById('lock-rec-phone')?.value || '').trim();
-                const email = (document.getElementById('lock-rec-email')?.value || '').trim().toLowerCase();
-                if (!phone || !email) return showErr('Enter both mobile number and email.');
+            const verifyRecovery = async () => {
+                const identifier = (document.getElementById('lock-rec-identifier')?.value || '').trim();
+                if (!identifier) return showErr('Enter your mobile number or email.');
                 if (isBackendActive) {
                     try {
                         const res = await fetch(API_BASE + '/api/auth/lock/verify-recovery', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ username: u, phone, email })
+                            body: JSON.stringify({ username: u, identifier })
                         });
                         const d = await res.json();
                         if (!res.ok || !d.success || !d.resetToken) return showErr(d.error || 'Mobile number or email does not match.');
@@ -2906,7 +2904,9 @@
                     } catch (e) { return showErr('Network error verifying details.'); }
                 } else {
                     const off = _readJsonLocal(_getLockOfflineKey(u));
-                    if (!off || !_phoneMatchSimple(phone, off.phone) || email !== String(off.email || '').toLowerCase()) {
+                    const phoneOk = Boolean(off && off.phone && _phoneMatchSimple(identifier, off.phone));
+                    const emailOk = Boolean(off && off.email && identifier.toLowerCase() === String(off.email).trim().toLowerCase());
+                    if (!off || (!phoneOk && !emailOk)) {
                         return showErr('Mobile number or email does not match.');
                     }
                     _activeResetToken = 'offline_ok';
@@ -2915,6 +2915,10 @@
                 document.getElementById('lock-forgot-step1').style.display = 'none';
                 document.getElementById('lock-forgot-step2').style.display = 'block';
                 setTimeout(() => document.getElementById('lock-reset-pw')?.focus(), 40);
+            };
+            document.getElementById('lock-rec-verify-btn')?.addEventListener('click', verifyRecovery);
+            document.getElementById('lock-rec-identifier')?.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); verifyRecovery(); }
             });
 
             document.getElementById('lock-reset-submit')?.addEventListener('click', async () => {
