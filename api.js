@@ -2692,36 +2692,85 @@
                 </div>`;
         } else if (mode === 'setup' || mode === 'change') {
             const isChange = mode === 'change' && meta.hasPassword;
-            bodyHtml = `
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                    <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 ${isChange ? 'Change App Password' : 'Set App Password'}</div>
-                    ${(!meta.hasPassword || _isDeviceTrustedForMeta(u, meta)) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
-                </div>
-                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password, mobile number &amp; email once for Forgot Password recovery. This device stays remembered.</div>
-                ${isChange ? '<div style="margin-bottom:10px;"><label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CURRENT PASSWORD</label><input id="lock-cur-pw" type="password" placeholder="Enter current password" style="' + inpCss + '" autocomplete="current-password"></div>' : ''}
-                <div style="margin-bottom:10px;">
-                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">${isChange ? 'NEW PASSWORD' : 'PASSWORD'} (MIN 4 CHARS)</label>
-                    <div style="position:relative;">
-                        <input id="lock-new-pw" type="password" placeholder="Enter password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
-                        <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+            if (!isChange) {
+                bodyHtml = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Set App Password</div>
+                        ${(!meta.hasPassword || _isDeviceTrustedForMeta(u, meta)) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
                     </div>
-                </div>
-                <div style="margin-bottom:10px;">
-                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM PASSWORD</label>
-                    <input id="lock-conf-pw" type="password" placeholder="Re-enter password" style="${inpCss}" autocomplete="new-password">
-                </div>
-                <div style="margin-bottom:10px;">
-                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER (OPTIONAL FOR RECOVERY)</label>
-                    <input id="lock-phone" type="tel" placeholder="e.g. 9876543210" style="${inpCss}">
-                </div>
-                <div style="margin-bottom:10px;">
-                    <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 EMAIL ADDRESS (REQUIRED FOR OTP)</label>
-                    <input id="lock-email" type="email" placeholder="e.g. name@gmail.com" style="${inpCss}">
-                </div>
-                <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
-                <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Remember This Device</button>
-                ${!meta.hasPassword ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}
-                ${isChange ? '<div style="text-align:center; margin-top:10px;"><button id="lock-disable-btn" type="button" style="background:none;border:none;color:#C24E1E;font-size:12px;font-weight:700;cursor:pointer;">Turn Off Password Lock</button></div>' : ''}`;
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password, mobile number &amp; email once for Forgot Password recovery. This device stays remembered.</div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">PASSWORD (MIN 4 CHARS)</label>
+                        <div style="position:relative;">
+                            <input id="lock-new-pw" type="password" placeholder="Enter password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
+                            <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                        </div>
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM PASSWORD</label>
+                        <input id="lock-conf-pw" type="password" placeholder="Re-enter password" style="${inpCss}" autocomplete="new-password">
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER (OPTIONAL FOR RECOVERY)</label>
+                        <input id="lock-phone" type="tel" placeholder="e.g. 9876543210" style="${inpCss}">
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 EMAIL ADDRESS (REQUIRED FOR OTP)</label>
+                        <input id="lock-email" type="email" placeholder="e.g. name@gmail.com" style="${inpCss}">
+                    </div>
+                    <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
+                    <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Remember This Device</button>
+                    ${!meta.hasPassword ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}`;
+            } else {
+                const savedParts = [];
+                if (meta.phoneMask) savedParts.push('📱 ' + meta.phoneMask);
+                if (meta.emailMask) savedParts.push('📧 ' + meta.emailMask);
+                bodyHtml = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Security &amp; Recovery</div>
+                        ${_isDeviceTrustedForMeta(u, meta) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
+                    </div>
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Choose what you want to update below.</div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; background:#F3EFE4; padding:4px; border-radius:12px;">
+                        <button id="lock-tab-pw" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:#0F172A; color:#fff;">🔑 Change Password</button>
+                        <button id="lock-tab-rec" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:transparent; color:#333;">📱 Email &amp; Number</button>
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CURRENT PASSWORD</label>
+                        <div style="position:relative;">
+                            <input id="lock-cur-pw" type="password" placeholder="Enter current password" style="${inpCss}padding-right:42px;" autocomplete="current-password">
+                            <button type="button" data-toggle-pw="lock-cur-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                        </div>
+                    </div>
+                    <div id="lock-pane-pw">
+                        <div style="margin-bottom:10px;">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">NEW PASSWORD (MIN 4 CHARS)</label>
+                            <div style="position:relative;">
+                                <input id="lock-new-pw" type="password" placeholder="Enter new password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
+                                <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                            </div>
+                        </div>
+                        <div style="margin-bottom:10px;">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM NEW PASSWORD</label>
+                            <input id="lock-conf-pw" type="password" placeholder="Re-enter new password" style="${inpCss}" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <div id="lock-pane-rec" style="display:none;">
+                        ${savedParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">Saved: ' + escapeHtml(savedParts.join('  ·  ')) + '</div>' : ''}
+                        <div style="margin-bottom:10px;">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 NEW MOBILE NUMBER</label>
+                            <input id="lock-rec-phone" type="tel" placeholder="${meta.phoneMask ? 'Leave blank to keep ' + escapeHtml(meta.phoneMask) : 'e.g. 9876543210'}" style="${inpCss}">
+                        </div>
+                        <div style="margin-bottom:10px;">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 NEW EMAIL ADDRESS (FOR OTP)</label>
+                            <input id="lock-rec-email" type="email" placeholder="${meta.emailMask ? 'Leave blank to keep ' + escapeHtml(meta.emailMask) : 'e.g. name@gmail.com'}" style="${inpCss}">
+                        </div>
+                    </div>
+                    <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
+                    <button id="lock-change-pw-submit" type="button" style="${btnPrimary}">Save New Password</button>
+                    <button id="lock-change-rec-submit" type="button" style="${btnPrimary}display:none;">Save Email &amp; Number</button>
+                    <div style="text-align:center; margin-top:10px;"><button id="lock-disable-btn" type="button" style="background:none;border:none;color:#C24E1E;font-size:12px;font-weight:700;cursor:pointer;">Turn Off Password Lock</button></div>`;
+            }
         } else if (mode === 'forgot') {
             const hintParts = [];
             if (meta.phoneMask) hintParts.push('📱 ' + meta.phoneMask);
@@ -2814,62 +2863,157 @@
         });
 
         if (mode === 'setup' || mode === 'change') {
+            const isChange = mode === 'change' && meta.hasPassword;
             setTimeout(() => {
                 const first = document.getElementById('lock-cur-pw') || document.getElementById('lock-new-pw');
                 if (first) first.focus();
             }, 40);
-            const submitSetup = async () => {
-                const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
-                const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
-                const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
-                const phone = (document.getElementById('lock-phone')?.value || '').trim();
-                const email = (document.getElementById('lock-email')?.value || '').trim().toLowerCase();
-                if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
-                if (newPw !== confPw) return showErr('Passwords do not match.');
-                const hasPhone = _normPhoneSimple(phone).length >= 6;
-                const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
-                if (!hasEmail) return showErr('Please enter a valid email address (used for Forgot Password OTP).');
-                if (phone && !hasPhone) return showErr('Please enter a valid mobile number.');
 
-                if (isBackendActive) {
-                    try {
-                        const res = await fetch(API_BASE + '/api/auth/lock/setup', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ username: u, currentPassword: curPw, newPassword: newPw, phone, email })
-                        });
-                        const d = await res.json();
-                        if (!res.ok || !d.success) return showErr(d.error || 'Could not save password.');
-                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
-                        _saveLockMeta(u, d);
-                        _trustCurrentDevice(u, d.pwVersion, true);
-                    } catch (e) { return showErr('Network error saving password.'); }
-                } else {
-                    const off = _readJsonLocal(_getLockOfflineKey(u));
-                    if (off && off.pwHashHex) {
-                        const curHash = await _offlineDigest(curPw, off.salt);
-                        if (curHash !== off.pwHashHex) return showErr('Current password is incorrect.');
+            if (!isChange) {
+                const submitSetup = async () => {
+                    const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
+                    const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
+                    const phone = (document.getElementById('lock-phone')?.value || '').trim();
+                    const email = (document.getElementById('lock-email')?.value || '').trim().toLowerCase();
+                    if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
+                    if (newPw !== confPw) return showErr('Passwords do not match.');
+                    const hasPhone = _normPhoneSimple(phone).length >= 6;
+                    const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
+                    if (!hasEmail) return showErr('Please enter a valid email address (used for Forgot Password OTP).');
+                    if (phone && !hasPhone) return showErr('Please enter a valid mobile number.');
+
+                    if (isBackendActive) {
+                        try {
+                            const res = await fetch(API_BASE + '/api/auth/lock/setup', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ username: u, currentPassword: '', newPassword: newPw, phone, email })
+                            });
+                            const d = await res.json();
+                            if (!res.ok || !d.success) return showErr(d.error || 'Could not save password.');
+                            if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                            _saveLockMeta(u, d);
+                            _trustCurrentDevice(u, d.pwVersion, true);
+                        } catch (e) { return showErr('Network error saving password.'); }
+                    } else {
+                        const salt = 'off_' + Date.now();
+                        const pwVersion = 2;
+                        const offRec = {
+                            salt,
+                            pwHashHex: await _offlineDigest(newPw, salt),
+                            phone,
+                            email,
+                            pwVersion,
+                            phoneMask: _maskPhoneClient(phone),
+                            emailMask: _maskEmailClient(email)
+                        };
+                        _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(offRec));
+                        _saveLockMeta(u, { hasPassword: true, pwVersion, phoneMask: offRec.phoneMask, emailMask: offRec.emailMask });
+                        _trustCurrentDevice(u, pwVersion, true);
                     }
-                    const salt = 'off_' + Date.now();
-                    const pwVersion = ((off && Number(off.pwVersion)) || 1) + 1;
-                    const offRec = {
-                        salt,
-                        pwHashHex: await _offlineDigest(newPw, salt),
-                        phone,
-                        email,
-                        pwVersion,
-                        phoneMask: _maskPhoneClient(phone),
-                        emailMask: _maskEmailClient(email)
-                    };
-                    _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(offRec));
-                    _saveLockMeta(u, { hasPassword: true, pwVersion, phoneMask: offRec.phoneMask, emailMask: offRec.emailMask });
-                    _trustCurrentDevice(u, pwVersion, true);
-                }
-                updateHeaderLockBtn();
-                _closeLockOverlay();
-                showNotificationToast('🔐 Password saved & this device remembered!');
-            };
-            document.getElementById('lock-setup-submit')?.addEventListener('click', submitSetup);
+                    updateHeaderLockBtn();
+                    _closeLockOverlay();
+                    showNotificationToast('🔐 Password saved & this device remembered!');
+                };
+                document.getElementById('lock-setup-submit')?.addEventListener('click', submitSetup);
+            } else {
+                const tabPw = document.getElementById('lock-tab-pw');
+                const tabRec = document.getElementById('lock-tab-rec');
+                const panePw = document.getElementById('lock-pane-pw');
+                const paneRec = document.getElementById('lock-pane-rec');
+                const btnPw = document.getElementById('lock-change-pw-submit');
+                const btnRec = document.getElementById('lock-change-rec-submit');
+                const switchTab = (tab) => {
+                    const errEl = document.getElementById('lock-err');
+                    if (errEl) errEl.style.display = 'none';
+                    if (tab === 'pw') {
+                        tabPw.style.background = '#0F172A'; tabPw.style.color = '#fff';
+                        tabRec.style.background = 'transparent'; tabRec.style.color = '#333';
+                        panePw.style.display = 'block'; paneRec.style.display = 'none';
+                        btnPw.style.display = 'block'; btnRec.style.display = 'none';
+                    } else {
+                        tabRec.style.background = '#0F172A'; tabRec.style.color = '#fff';
+                        tabPw.style.background = 'transparent'; tabPw.style.color = '#333';
+                        paneRec.style.display = 'block'; panePw.style.display = 'none';
+                        btnRec.style.display = 'block'; btnPw.style.display = 'none';
+                    }
+                };
+                tabPw?.addEventListener('click', () => switchTab('pw'));
+                tabRec?.addEventListener('click', () => switchTab('rec'));
+
+                btnPw?.addEventListener('click', async () => {
+                    const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
+                    const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
+                    const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
+                    if (!curPw) return showErr('Enter your current password.');
+                    if (newPw.length < 4) return showErr('New password must be at least 4 characters.');
+                    if (newPw !== confPw) return showErr('New passwords do not match.');
+
+                    if (isBackendActive) {
+                        try {
+                            const res = await fetch(API_BASE + '/api/auth/lock/setup', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ username: u, currentPassword: curPw, newPassword: newPw, keepRecovery: true })
+                            });
+                            const d = await res.json();
+                            if (!res.ok || !d.success) return showErr(d.error || 'Could not change password.');
+                            if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                            _saveLockMeta(u, d);
+                            _trustCurrentDevice(u, d.pwVersion, true);
+                        } catch (e) { return showErr('Network error changing password.'); }
+                    } else {
+                        const off = _readJsonLocal(_getLockOfflineKey(u)) || {};
+                        if (off.pwHashHex && (await _offlineDigest(curPw, off.salt)) !== off.pwHashHex) {
+                            return showErr('Current password is incorrect.');
+                        }
+                        const salt = 'off_' + Date.now();
+                        off.salt = salt;
+                        off.pwHashHex = await _offlineDigest(newPw, salt);
+                        off.pwVersion = (Number(off.pwVersion) || 1) + 1;
+                        _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(off));
+                        _saveLockMeta(u, { hasPassword: true, pwVersion: off.pwVersion, phoneMask: off.phoneMask || '', emailMask: off.emailMask || '' });
+                        _trustCurrentDevice(u, off.pwVersion, true);
+                    }
+                    updateHeaderLockBtn();
+                    _closeLockOverlay();
+                    showNotificationToast('🔑 Password changed successfully!');
+                });
+
+                btnRec?.addEventListener('click', async () => {
+                    const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
+                    const phone = (document.getElementById('lock-rec-phone')?.value || '').trim();
+                    const email = (document.getElementById('lock-rec-email')?.value || '').trim().toLowerCase();
+                    if (!curPw) return showErr('Enter your current password.');
+                    if (!phone && !email) return showErr('Enter a new mobile number or email address.');
+                    if (phone && _normPhoneSimple(phone).length < 6) return showErr('Please enter a valid mobile number.');
+                    if (email && (!email.includes('@') || !email.includes('.'))) return showErr('Please enter a valid email address.');
+
+                    if (isBackendActive) {
+                        try {
+                            const res = await fetch(API_BASE + '/api/auth/lock/update-recovery', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ username: u, currentPassword: curPw, phone, email })
+                            });
+                            const d = await res.json();
+                            if (!res.ok || !d.success) return showErr(d.error || 'Could not update email/number.');
+                            _saveLockMeta(u, d);
+                        } catch (e) { return showErr('Network error updating email/number.'); }
+                    } else {
+                        const off = _readJsonLocal(_getLockOfflineKey(u)) || {};
+                        if (off.pwHashHex && (await _offlineDigest(curPw, off.salt)) !== off.pwHashHex) {
+                            return showErr('Current password is incorrect.');
+                        }
+                        if (phone) { off.phone = phone; off.phoneMask = _maskPhoneClient(phone); }
+                        if (email) { off.email = email; off.emailMask = _maskEmailClient(email); }
+                        _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(off));
+                        _saveLockMeta(u, { hasPassword: true, pwVersion: Number(off.pwVersion) || 1, phoneMask: off.phoneMask || '', emailMask: off.emailMask || '' });
+                    }
+                    _closeLockOverlay();
+                    showNotificationToast('📱 Recovery email & mobile updated!');
+                });
+            }
 
             document.getElementById('lock-disable-btn')?.addEventListener('click', async () => {
                 const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();

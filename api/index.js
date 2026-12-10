@@ -533,14 +533,11 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
         const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
         const currentPassword = String(req.body.currentPassword || '');
         const newPassword = String(req.body.newPassword || '').trim();
+        const keepRecovery = Boolean(req.body.keepRecovery);
         const phone = String(req.body.phone || '').trim();
         const email = normLockEmail(req.body.email);
 
         if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
-        const hasPhone = normLockPhone(phone).length >= 6;
-        const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
-        if (!hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid email address (used for Forgot Password OTP).' });
-        if (phone && !hasPhone) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
 
         const { acc, isMem } = await getOrCreateLockAccountVercel(u);
         if (acc.passwordHash) {
@@ -548,11 +545,18 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
             if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
         }
 
+        if (!keepRecovery) {
+            const hasPhone = normLockPhone(phone).length >= 6;
+            const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
+            if (!hasEmail) return res.status(400).json({ success: false, error: 'Please enter a valid email address (used for Forgot Password OTP).' });
+            if (phone && !hasPhone) return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
+            acc.phone = phone;
+            acc.email = email;
+        }
+
         const salt = crypto.randomBytes(16).toString('hex');
         acc.salt = salt;
         acc.passwordHash = hashPassword(newPassword, salt);
-        acc.phone = phone;
-        acc.email = email;
         acc.pwVersion = (Number(acc.pwVersion) || 1) + 1;
         if (!isMem) await acc.save();
 
@@ -561,6 +565,46 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
             token: generateToken(acc.username),
             hasPassword: true,
             pwVersion: acc.pwVersion,
+            phoneMask: maskLockPhone(acc.phone),
+            emailMask: maskLockEmail(acc.email)
+        });
+    } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+router.post('/auth/lock/update-recovery', ensureDbAttempt, async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const currentPassword = String(req.body.currentPassword || '');
+        const phone = String(req.body.phone || '').trim();
+        const email = normLockEmail(req.body.email);
+
+        if (!phone && !email) {
+            return res.status(400).json({ success: false, error: 'Please enter a new mobile number or email address.' });
+        }
+        if (phone && normLockPhone(phone).length < 6) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid mobile number.' });
+        }
+        if (email && (!email.includes('@') || !email.includes('.'))) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+        }
+
+        const { acc, isMem } = await getOrCreateLockAccountVercel(u);
+        if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
+        const curOk = currentPassword && hashPassword(currentPassword, acc.salt) === acc.passwordHash;
+        if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+
+        if (phone) acc.phone = phone;
+        if (email) acc.email = email;
+        if (!acc.email) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid email address (used for Forgot Password OTP).' });
+        }
+
+        if (!isMem) await acc.save();
+
+        res.json({
+            success: true,
+            hasPassword: true,
+            pwVersion: Number(acc.pwVersion) || 1,
             phoneMask: maskLockPhone(acc.phone),
             emailMask: maskLockEmail(acc.email)
         });
