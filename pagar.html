@@ -417,6 +417,39 @@
             background: var(--moss-bg);
         }
 
+        .del-row-btn {
+            background: none;
+            border: 1px dashed #e6b8ad;
+            border-radius: 6px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--rust);
+            cursor: pointer;
+            margin-top: 4px;
+        }
+
+        .del-row-btn:hover {
+            background: var(--rust-bg);
+        }
+
+        .duty-del-btn {
+            margin-left: 5px;
+            background: var(--rust-bg);
+            border: 1px solid #e6b8ad;
+            border-radius: 4px;
+            color: var(--rust);
+            padding: 0 5px;
+            font-size: 10.5px;
+            font-weight: 800;
+            cursor: pointer;
+            line-height: 1.4;
+        }
+
+        .duty-del-btn:hover {
+            background: #f9d8ce;
+        }
+
         .badge-status {
             display: inline-block;
             padding: 3px 9px;
@@ -2574,7 +2607,7 @@
                             <span style="display:inline-block;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:700;">${d.qty || 1}</span> &times; <span style="display:inline-block;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:700;">${d.rate || 0}</span>
                         </span>
                     </td>
-                    <td class="num" style="padding:2px 4px;text-align:right;font-weight:800;font-size:13px;font-family:'JetBrains Mono',monospace;">${rupee((d.qty || 0) * (d.rate || 0))}</td>
+                    <td class="num" style="padding:2px 4px;text-align:right;font-weight:800;font-size:13px;font-family:'JetBrains Mono',monospace;white-space:nowrap;">${rupee((d.qty || 0) * (d.rate || 0))}<button type="button" class="duty-del-btn no-print" title="Remove Duty" onclick="removeOpDutyRow(${sIdx}, ${dIdx})">✕</button></td>
                 </tr>`).join('') : '';
 
             let upadHtml = hasWorker ? filteredUpad.map((u, uIdx) => {
@@ -2611,9 +2644,12 @@
                     <div class="slip-body-grid" style="display:grid;grid-template-columns:1fr 250px;min-height:185px;flex:1;">
                         <div style="padding:6px 8px;border-right:1.5px solid #000;display:flex;flex-direction:column;justify-content:space-between;">
                             <div>
-                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;gap:4px;">
                                     <span style="font-size:10.5px;font-weight:800;color:var(--ink-soft);text-transform:uppercase;">DUTY TASKS:</span>
-                                    <button class="add-row-btn no-print" onclick="addOpDutyRow(${sIdx})">+ Add Duty</button>
+                                    <span class="no-print" style="display:inline-flex;align-items:center;gap:4px;">
+                                        ${(hasWorker && (slip.duties || []).length > 0) ? `<button type="button" class="del-row-btn" onclick="removeOpDutyRow(${sIdx}, ${(slip.duties || []).length - 1})">- Remove Duty</button>` : ''}
+                                        <button type="button" class="add-row-btn" onclick="addOpDutyRow(${sIdx})">+ Add Duty</button>
+                                    </span>
                                     <span class="only-print" style="display:none;border:1px dashed #3D7A5A;border-radius:6px;padding:1px 6px;font-size:9.5px;font-weight:700;color:#3D7A5A;background:#EDF4F0;">+ Add Duty</span>
                                 </div>
                                 <table style="width:100%;border-collapse:collapse;"><tbody>${dutiesHtml}</tbody></table>
@@ -2716,7 +2752,7 @@
                     '<input class="cell-edit no-print" type="number" style="width:48px;text-align:right;font-size:11.5px;font-weight:700;" value="' + (d.rate || 0) + '" oninput="updateFixDutyRate(' + sIdx + ',' + dIdx + ',this.value,false)" onchange="updateFixDutyRate(' + sIdx + ',' + dIdx + ',this.value,true)">' +
                     '<span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:\'JetBrains Mono\',monospace;font-weight:700;font-size:10.5px;">' + (d.rate || 0) + '</span>' +
                     '</td>' +
-                    '<td style="text-align:right;padding:2px 4px;font-size:12.5px;font-weight:900;font-family:\'JetBrains Mono\',monospace;">' + rupee((d.qty || 0) * (d.rate || 0)) + '</td>' +
+                    '<td style="text-align:right;padding:2px 4px;font-size:12.5px;font-weight:900;font-family:\'JetBrains Mono\',monospace;white-space:nowrap;">' + rupee((d.qty || 0) * (d.rate || 0)) + '<button type="button" class="duty-del-btn no-print" title="Remove Duty" onclick="removeFixDutyRow(' + sIdx + ',' + dIdx + ')">✕</button></td>' +
                     '</tr>';
             }).join('') : '';
 
@@ -2745,9 +2781,12 @@
                     <div class="slip-body-grid" style="display:grid;grid-template-columns:1fr 250px;min-height:185px;flex:1;">
                         <div style="padding:6px 8px;border-right:1.5px solid #000;display:flex;flex-direction:column;justify-content:space-between;">
                             <div>
-                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;gap:4px;">
                                     <span style="font-size:10.5px;font-weight:800;color:var(--ink-soft);text-transform:uppercase;">DUTY TASKS:</span>
-                                    <button class="add-row-btn no-print" onclick="addFixDutyRow(${sIdx})">+ Add Duty</button>
+                                    <span class="no-print" style="display:inline-flex;align-items:center;gap:4px;">
+                                        ${(hasWorker && (slip.duties || []).length > 0) ? `<button type="button" class="del-row-btn" onclick="removeFixDutyRow(${sIdx}, ${(slip.duties || []).length - 1})">- Remove Duty</button>` : ''}
+                                        <button type="button" class="add-row-btn" onclick="addFixDutyRow(${sIdx})">+ Add Duty</button>
+                                    </span>
                                     <span class="only-print" style="display:none;border:1px dashed #3D7A5A;border-radius:6px;padding:1px 6px;font-size:9.5px;font-weight:700;color:#3D7A5A;background:#EDF4F0;">+ Add Duty</span>
                                 </div>
                                 <table style="width:100%;border-collapse:collapse;">
@@ -2953,6 +2992,13 @@
             if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
             saveStorage(true); renderOpSlips();
         }
+        function removeOpDutyRow(sIdx, dIdx) {
+            const slip = opSlipsData[sIdx];
+            if (!slip || !Array.isArray(slip.duties) || dIdx < 0 || dIdx >= slip.duties.length) return;
+            slip.duties.splice(dIdx, 1);
+            if (slip.name && !slip.name.startsWith('Operator #')) opWorkerDuties[slip.name] = slip.duties;
+            saveStorage(true); renderOpSlips();
+        }
         function updateFixCategory(idx, val, immediate = true) { fixSlipsData[idx].category = val; saveStorage(immediate); }
         function updateFixSalary(idx, val) {
             const num = parseFloat(val) || 0;
@@ -2976,6 +3022,13 @@
             const slip = fixSlipsData[sIdx];
             if (!slip.duties) slip.duties = [];
             slip.duties.push({ task: "", qty: 1, rate: 0 });
+            if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
+            saveStorage(true); renderFixSlips();
+        }
+        function removeFixDutyRow(sIdx, dIdx) {
+            const slip = fixSlipsData[sIdx];
+            if (!slip || !Array.isArray(slip.duties) || dIdx < 0 || dIdx >= slip.duties.length) return;
+            slip.duties.splice(dIdx, 1);
             if (slip.name && !slip.name.startsWith('Fix Worker #')) fixWorkerDuties[slip.name] = slip.duties;
             saveStorage(true); renderFixSlips();
         }
