@@ -965,6 +965,7 @@
             <button class="tab-btn" id="tabOpTotal" onclick="switchTab('op_total')">📊 OPRATER TOTAL PAGAR</button>
             <button class="tab-btn" id="tabFixTotal" onclick="switchTab('fix_total')">📊 FIX TOTAL PAGAR</button>
             <button class="tab-btn" id="tabFixSlip" onclick="switchTab('fix_slips')">📄 FIX PAGAR SLIP (1-36)</button>
+            <button class="tab-btn" id="tabTotalPagar" onclick="switchTab('total_pagar')">📊 TOTAL PAGAR</button>
             <button class="tab-btn" id="tabPasarvano" onclick="switchTab('pasarvano')">📑 PASARVANO HISAB</button>
         </div>
     </div>
@@ -1112,47 +1113,44 @@
                     </div>
                 </div>
             </div>
-            <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;">
-                <div class="table-card" style="flex:1;min-width:550px;">
-                    <table class="data-table">
+            <div class="table-card">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th style="width:60px;">No</th>
+                            <th>Category / Designation</th>
+                            <th>Staff Name</th>
+                            <th class="num">Fix Monthly Salary (₹)</th>
+                            <th class="num">Total Upad / Kharchi (₹)</th>
+                            <th class="num">Net Payable (₹)</th>
+                            <th style="text-align:center;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="fixTotalTableBody"></tbody>
+                    <tfoot class="table-foot" id="fixTotalTableFoot"></tfoot>
+                </table>
+            </div>
+        </section>
+
+        <!-- VIEW: TOTAL PAGAR (CATEGORY SUMMARY) -->
+        <section id="viewTotalPagar" style="display:none;">
+            <div class="section-hdr">
+                <h2 class="section-title">📊 TOTAL PAGAR</h2>
+                <button class="btn-action btn-print" onclick="window.print()">🖨️ Print Statement</button>
+            </div>
+            <div style="max-width:520px;">
+                <div style="border:2px solid #000;border-radius:4px;overflow:hidden;background:#fff;box-shadow:0 3px 10px rgba(0,0,0,0.04);">
+                    <table style="width:100%;border-collapse:collapse;font-size:13px;font-family:'Inter',sans-serif;">
                         <thead>
-                            <tr>
-                                <th style="width:60px;">No</th>
-                                <th>Category / Designation</th>
-                                <th>Staff Name</th>
-                                <th class="num">Fix Monthly Salary (₹)</th>
-                                <th class="num">Total Upad / Kharchi (₹)</th>
-                                <th class="num">Net Payable (₹)</th>
-                                <th style="text-align:center;">Status</th>
+                            <tr style="border-bottom:2px solid #000;background:#fff;">
+                                <th style="padding:7px 10px;text-align:left;font-weight:800;border-right:1.5px solid #000;color:#000;font-size:12px;text-transform:uppercase;">Category / Designation</th>
+                                <th style="padding:7px 8px;text-align:center;font-weight:800;border-right:1.5px solid #000;width:70px;color:#000;font-size:12px;text-transform:uppercase;">Count</th>
+                                <th style="padding:7px 10px;text-align:right;font-weight:800;color:#000;font-size:12px;text-transform:uppercase;">Total Pagar</th>
                             </tr>
                         </thead>
-                        <tbody id="fixTotalTableBody"></tbody>
-                        <tfoot class="table-foot" id="fixTotalTableFoot"></tfoot>
+                        <tbody id="fixCategorySummaryBody"></tbody>
+                        <tfoot id="fixCategorySummaryFoot"></tfoot>
                     </table>
-                </div>
-                <!-- CATEGORY SUMMARY TABLE (right side) -->
-                <div style="width:350px;flex-shrink:0;">
-                    <div
-                        style="border:2px solid #000;border-radius:4px;overflow:hidden;background:#fff;box-shadow:0 3px 10px rgba(0,0,0,0.04);">
-                        <table
-                            style="width:100%;border-collapse:collapse;font-size:13px;font-family:'Inter',sans-serif;">
-                            <thead>
-                                <tr style="border-bottom:2px solid #000;background:#fff;">
-                                    <th
-                                        style="padding:7px 10px;text-align:left;font-weight:800;border-right:1.5px solid #000;color:#000;font-size:12px;text-transform:uppercase;">
-                                        Category / Designation</th>
-                                    <th
-                                        style="padding:7px 8px;text-align:center;font-weight:800;border-right:1.5px solid #000;width:55px;color:#000;font-size:12px;text-transform:uppercase;">
-                                        Count</th>
-                                    <th
-                                        style="padding:7px 10px;text-align:right;font-weight:800;color:#000;font-size:12px;text-transform:uppercase;">
-                                        Total Pagar</th>
-                                </tr>
-                            </thead>
-                            <tbody id="fixCategorySummaryBody"></tbody>
-                            <tfoot id="fixCategorySummaryFoot"></tfoot>
-                        </table>
-                    </div>
                 </div>
             </div>
         </section>
@@ -1863,6 +1861,7 @@
                 renderFixSlips();
                 if (currentTab === 'op_total') renderOpTotalTable();
                 else if (currentTab === 'fix_total') renderFixTotalTable();
+                else if (currentTab === 'total_pagar') renderTotalPagarSummary();
                 else if (currentTab === 'pasarvano') phRender();
             }
         });
@@ -1874,6 +1873,7 @@
                 renderFixSlips();
                 if (currentTab === 'op_total') renderOpTotalTable();
                 else if (currentTab === 'fix_total') renderFixTotalTable();
+                else if (currentTab === 'total_pagar') renderTotalPagarSummary();
             }
         });
 
@@ -2226,13 +2226,14 @@
             currentTab = tabKey;
             try { sessionStorage.setItem('pagar_active_tab', tabKey); } catch (e) { }
             if (!_khataSyncedOnce) await syncAllKhataData(false);
-            ['viewRates', 'viewOpSlips', 'viewOpTotal', 'viewFixTotal', 'viewFixSlips', 'viewPasarvano'].forEach(id => document.getElementById(id).style.display = 'none');
-            ['tabSetRate', 'tabOpSlip', 'tabOpTotal', 'tabFixTotal', 'tabFixSlip', 'tabPasarvano'].forEach(id => document.getElementById(id).classList.remove('active'));
+            ['viewRates', 'viewOpSlips', 'viewOpTotal', 'viewFixTotal', 'viewFixSlips', 'viewTotalPagar', 'viewPasarvano'].forEach(id => document.getElementById(id).style.display = 'none');
+            ['tabSetRate', 'tabOpSlip', 'tabOpTotal', 'tabFixTotal', 'tabFixSlip', 'tabTotalPagar', 'tabPasarvano'].forEach(id => document.getElementById(id).classList.remove('active'));
             if (tabKey === 'rates') { document.getElementById('viewRates').style.display = 'block'; document.getElementById('tabSetRate').classList.add('active'); renderRatesTable(); }
             else if (tabKey === 'op_slips') { document.getElementById('viewOpSlips').style.display = 'block'; document.getElementById('tabOpSlip').classList.add('active'); renderOpSlips(); }
             else if (tabKey === 'op_total') { document.getElementById('viewOpTotal').style.display = 'block'; document.getElementById('tabOpTotal').classList.add('active'); renderOpTotalTable(); }
             else if (tabKey === 'fix_total') { document.getElementById('viewFixTotal').style.display = 'block'; document.getElementById('tabFixTotal').classList.add('active'); renderFixTotalTable(); }
             else if (tabKey === 'fix_slips') { document.getElementById('viewFixSlips').style.display = 'block'; document.getElementById('tabFixSlip').classList.add('active'); renderFixSlips(); }
+            else if (tabKey === 'total_pagar') { document.getElementById('viewTotalPagar').style.display = 'block'; document.getElementById('tabTotalPagar').classList.add('active'); renderTotalPagarSummary(); }
             else if (tabKey === 'pasarvano') { document.getElementById('viewPasarvano').style.display = 'block'; document.getElementById('tabPasarvano').classList.add('active'); phRender(); }
         }
 
@@ -3092,13 +3093,7 @@
             tfoot.innerHTML = `<tr><td colspan="3"><b>TOTAL OPERATOR PAYROLL SUMMARY (TOTAL OPERATORS: ${count})</b></td><td class="num"><b>${rupee(sumGross)}</b></td><td class="num" style="color:var(--rust);"><b>−${rupee(sumUpad)}</b></td><td class="num" style="font-size:15px;color:${sumNet < 0 ? 'var(--rust)' : 'var(--moss)'};"><b>${(sumNet < 0 ? '−' : '') + rupee(sumNet)}</b></td><td></td></tr>`;
         }
 
-        async function renderFixTotalTable() {
-            const tbody = document.getElementById('fixTotalTableBody');
-            const tfoot = document.getElementById('fixTotalTableFoot');
-            const q = (document.getElementById('fixSearchInput').value || '').toLowerCase().trim();
-            tbody.innerHTML = '';
-            let sumGross = 0, sumUpad = 0, sumNet = 0;
-            let count = 0;
+        async function buildFixCategorySummaryMap() {
             // Build sub-category map ONLY from active Factory Karigar sub-categories
             let fkSubCats = [];
             try {
@@ -3111,7 +3106,6 @@
                 }
             } catch (e) { }
 
-            // If not found in masters_map, fallback to khata:masters
             if (!fkSubCats || !fkSubCats.length) {
                 try {
                     const rawMasters = await storageGet('khata:masters');
@@ -3122,7 +3116,6 @@
                 } catch (e) { }
             }
 
-            // Scrub any expense terms like 'chutak kharch' from Factory Karigar designations
             const expenseKeywords = ['chutak', 'kharch', 'bill', 'light', 'electric', 'bhadu', 'rent'];
             fkSubCats = (fkSubCats || []).filter(sub => {
                 const s = (sub || '').trim().toLowerCase();
@@ -3138,6 +3131,17 @@
                     catLookup[s.toLowerCase()] = s;
                 }
             });
+            return { catMap, catLookup };
+        }
+
+        async function renderFixTotalTable() {
+            const tbody = document.getElementById('fixTotalTableBody');
+            const tfoot = document.getElementById('fixTotalTableFoot');
+            const q = (document.getElementById('fixSearchInput').value || '').toLowerCase().trim();
+            tbody.innerHTML = '';
+            let sumGross = 0, sumUpad = 0, sumNet = 0;
+            let count = 0;
+            const { catMap, catLookup } = await buildFixCategorySummaryMap();
 
             fixSlipsData.forEach(slip => {
                 const hasName = slip.name && slip.name.trim() !== '' && !slip.name.startsWith('Fix Worker #');
@@ -3172,6 +3176,22 @@
                 tbody.appendChild(tr);
             });
             tfoot.innerHTML = `<tr><td colspan="3"><b>TOTAL FIXED STAFF PAYROLL SUMMARY (TOTAL STAFF: ${count})</b></td><td class="num"><b>${rupee(sumGross)}</b></td><td class="num" style="color:var(--rust);"><b>−${rupee(sumUpad)}</b></td><td class="num" style="font-size:15px;color:${sumNet < 0 ? 'var(--rust)' : 'var(--moss)'};"><b>${(sumNet < 0 ? '−' : '') + rupee(sumNet)}</b></td><td></td></tr>`;
+            renderFixCategorySummary(catMap);
+        }
+
+        async function renderTotalPagarSummary() {
+            const { catMap, catLookup } = await buildFixCategorySummaryMap();
+            fixSlipsData.forEach(slip => {
+                const hasName = slip.name && slip.name.trim() !== '' && !slip.name.startsWith('Fix Worker #');
+                if (!hasName) return;
+                const { gross } = calcFixSlip(slip);
+                const normCat = (slip.category || '').trim().toLowerCase();
+                const matchedKey = catLookup[normCat];
+                if (matchedKey && catMap[matchedKey]) {
+                    catMap[matchedKey].count += 1;
+                    catMap[matchedKey].grossSum += gross;
+                }
+            });
             renderFixCategorySummary(catMap);
         }
 
@@ -3640,7 +3660,7 @@
             let initialTab = 'rates';
             try {
                 const st = sessionStorage.getItem('pagar_active_tab');
-                if (st && ['rates', 'op_slips', 'op_total', 'fix_total', 'fix_slips', 'pasarvano'].includes(st)) {
+                if (st && ['rates', 'op_slips', 'op_total', 'fix_total', 'fix_slips', 'total_pagar', 'pasarvano'].includes(st)) {
                     initialTab = st;
                 }
                 const sop = parseInt(sessionStorage.getItem('pagar_op_page') || '', 10);
@@ -3668,6 +3688,7 @@
                 else if (currentTab === 'fix_slips') renderFixSlips();
                 else if (currentTab === 'op_total') renderOpTotalTable();
                 else if (currentTab === 'fix_total') renderFixTotalTable();
+                else if (currentTab === 'total_pagar') renderTotalPagarSummary();
                 else if (currentTab === 'pasarvano') phRender();
             }
 
