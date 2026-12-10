@@ -1294,8 +1294,11 @@
             <button class="rs-close" id="searchClose">✕</button>
             <h3>Search Khata</h3>
             <div class="rs-sub">Search accounts and entries — by name, note, date or amount</div>
-            <input type="text" class="rs-search-input" id="khataSearchInput" placeholder="Type to search…"
-                autocomplete="off">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;">
+                <input type="text" class="rs-search-input" id="khataSearchInput" placeholder="Type to search…"
+                    autocomplete="off" style="margin-bottom:0;flex:1;">
+                <button type="button" class="add-btn" id="khataSearchGoBtn" style="padding:10px 14px;white-space:nowrap;">🔍 Search</button>
+            </div>
             <div id="khataSearchResults"></div>
         </div>
     </div>
@@ -2148,6 +2151,16 @@
             }
         }
 
+        function _fmtKhataDateLabel(dStr) {
+            if (!dStr) return '—';
+            const s = String(dStr).trim();
+            if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) {
+                const [y, m, d] = s.split('-');
+                return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${String(y).slice(-2)}`;
+            }
+            return s;
+        }
+
         function buildPanelRows(containerId, entries, amtClass, deleteCallback) {
             const container = $(containerId);
             container.innerHTML = '';
@@ -2158,8 +2171,7 @@
             entries.forEach(e => {
                 const row = document.createElement('div');
                 row.className = 'p-row';
-                const [y, m, d] = e.date.split('-');
-                const dateLabel = `${d}/${m}/${String(y).slice(-2)}`;
+                const dateLabel = _fmtKhataDateLabel(e.date);
                 row.innerHTML = `
                     <div class="p-info" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <div class="p-date">${dateLabel}</div>
@@ -2297,31 +2309,102 @@
         $('searchOverlay').addEventListener('click', e => { if (e.target === $('searchOverlay')) closeSearchModal(); });
 
         let khataSearchTimeout;
-        $('khataSearchInput').addEventListener('input', () => {
-            clearTimeout(khataSearchTimeout);
+        let _khataSearchSeq = 0;
+
+        async function runKhataSearch(allowEmptyBrowse = false) {
+            const reqId = ++_khataSearchSeq;
             const q = $('khataSearchInput').value.trim().toLowerCase();
             const resultsEl = $('khataSearchResults');
-            if (!q) { resultsEl.innerHTML = ''; return; }
+            if (!q && !allowEmptyBrowse) { resultsEl.innerHTML = ''; return; }
             resultsEl.innerHTML = '<div class="rs-empty">Searching…</div>';
-            khataSearchTimeout = setTimeout(async () => {
-                const allAccounts = await getAllKhataNames();
-                let results = [];
-                for (const acc of allAccounts) {
-                    const manual = await loadManualEntries(acc.id, acc.name);
-                    const daily = await getDailyEntries(acc.name);
+            try {
+                const [range, keys] = await Promise.all([getActiveDateRange(), storageList()]);
+                const dayKeys = (keys || []).filter(k => k && k.startsWith('khata:day:'));
+                const dayMap = new Map();
+                await Promise.all(dayKeys.map(async k => {
+                    try {
+                        const v = await storageGet(k);
+                        if (v) dayMap.set(k, JSON.parse(v));
+                    } catch (e) { }
+                }));
+
+                const allAccounts = await getAllKhataNames(dayMap, range);
+                if (reqId !== _khataSearchSeq) return;
+
+                if (!q && allowEmptyBrowse) {
+                    renderKhataSearchResults(allAccounts.map(acc => ({ acc, entry: null })));
+                    return;
+                }
+
+                // Index all daily entries in one pass by account name (O(D) instead of O(A * D))
+                const dailyByName = new Map();
+                const yInfo = range ? range.info : null;
+                const yList = range ? range.yearsList : null;
+                dayMap.forEach((p, key) => {
+                    const dateStr = key.replace('khata:day:', '');
+                    if (range && range.start && dateStr < range.start) return;
+                    if (range && range.end && dateStr > range.end) return;
+                    (p.income || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                        const nm = (e.name || '').trim().toLowerCase();
+                        if (!nm) return;
+                        if (!dailyByName.has(nm)) dailyByName.set(nm, []);
+                        dailyByName.get(nm).push({ id: e.id, date: dateStr, aavak: e.amount || 0, javak: 0, note: e.note || '', category: e.category || '', master: e.master || '', _source: 'daily' });
+                    });
+                    (p.expense || []).forEach(e => {
+                        if (range && !itemBelongsToYear(e, dateStr, yInfo, yList)) return;
+                        const nm = (e.name || '').trim().toLowerCase();
+                        if (!nm) return;
+                        if (!dailyByName.has(nm)) dailyByName.set(nm, []);
+                        dailyByName.get(nm).push({ id: e.id, date: dateStr, aavak: 0, javak: e.amount || 0, note: e.note || '', category: e.category || '', master: e.master || '', _source: 'daily' });
+                    });
+                });
+
+                const manualsList = await Promise.all(
+                    allAccounts.map(acc => loadManualEntries(acc.id, acc.name, range).catch(() => []))
+                );
+                if (reqId !== _khataSearchSeq) return;
+
+                const results = [];
+                allAccounts.forEach((acc, idx) => {
+                    const manual = manualsList[idx] || [];
+                    const daily = dailyByName.get((acc.name || '').trim().toLowerCase()) || [];
                     const all = [...daily, ...manual];
                     let matchedAny = false;
                     all.forEach(e => {
-                        const hay = `${acc.name} ${e.note || ''} ${e.date || ''} ${e.aavak || ''} ${e.javak || ''}`.toLowerCase();
+                        const dateLabel = _fmtKhataDateLabel(e.date);
+                        const hay = `${acc.name} ${e.note || ''} ${e.date || ''} ${dateLabel} ${e.category || ''} ${e.master || ''} ${e.aavak || ''} ${e.javak || ''}`.toLowerCase();
                         if (hay.includes(q)) { results.push({ acc, entry: e }); matchedAny = true; }
                     });
-                    if (!matchedAny && acc.name.toLowerCase().includes(q)) {
+                    if (!matchedAny && (acc.name || '').toLowerCase().includes(q)) {
                         results.push({ acc, entry: null });
                     }
-                }
+                });
                 renderKhataSearchResults(results);
-            }, 250);
+            } catch (err) {
+                if (reqId === _khataSearchSeq) {
+                    resultsEl.innerHTML = '<div class="rs-empty">Search error. Please try again.</div>';
+                }
+            }
+        }
+
+        $('khataSearchInput').addEventListener('input', () => {
+            clearTimeout(khataSearchTimeout);
+            khataSearchTimeout = setTimeout(() => runKhataSearch(false), 120);
         });
+        $('khataSearchInput').addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(khataSearchTimeout);
+                runKhataSearch(true);
+            }
+        });
+        if ($('khataSearchGoBtn')) {
+            $('khataSearchGoBtn').addEventListener('click', () => {
+                clearTimeout(khataSearchTimeout);
+                runKhataSearch(true);
+            });
+        }
 
         function renderKhataSearchResults(results) {
             const el = $('khataSearchResults');
@@ -2331,13 +2414,12 @@
                 const row = document.createElement('div');
                 row.className = 'rs-result';
                 if (entry) {
-                    const [y, m, d] = entry.date.split('-');
-                    const dateLabel = `${d}/${m}/${String(y).slice(-2)}`;
-                    const isInc = entry.aavak > 0;
+                    const dateLabel = _fmtKhataDateLabel(entry.date);
+                    const isInc = (Number(entry.aavak) || 0) > 0;
                     row.innerHTML = `
                         <div class="rs-result-left">
                             <div class="rs-result-name">${escHtml(acc.name)}</div>
-                            <div class="rs-result-meta"><span>${dateLabel}</span>${entry.note ? `<span>· ${escHtml(entry.note)}</span>` : ''}</div>
+                            <div class="rs-result-meta"><span>${escHtml(dateLabel)}</span>${entry.note ? `<span>· ${escHtml(entry.note)}</span>` : ''}</div>
                         </div>
                         <div class="rs-result-amt ${isInc ? 'inc' : 'exp'}">${rupee(isInc ? entry.aavak : entry.javak)}</div>`;
                 } else {
