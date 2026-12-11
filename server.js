@@ -483,7 +483,8 @@ async function sendLockOtpEmail(toEmail, otp, dispName) {
     } catch (mailErr) {
         const msg = String(mailErr && mailErr.message || '');
         if (msg.includes('535') || msg.includes('BadCredentials') || msg.includes('Invalid login')) {
-            throw new Error('Gmail rejected GMAIL_USER / GMAIL_APP_PASSWORD (535). Use a 16-letter Google App Password (NOT your normal Gmail password) for the same Gmail account in Vercel, then Redeploy.');
+            const who = gmailCreds ? gmailCreds.user : (process.env.SMTP_USER || 'SMTP user');
+            throw new Error(`Gmail rejected login for "${who}" (535). Check GMAIL_USER and 16-letter GMAIL_APP_PASSWORD in Vercel Environment Variables, then Redeploy.`);
         }
         throw mailErr;
     }
