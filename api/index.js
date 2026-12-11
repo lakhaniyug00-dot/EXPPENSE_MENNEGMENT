@@ -516,6 +516,83 @@ async function sendLockOtpEmail(toEmail, otp, dispName) {
     }
     return true;
 }
+function isOtpSmsConfigured() {
+    if (process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim()) return true;
+    if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PHONE_NUMBER) return true;
+    return false;
+}
+async function sendLockOtpSms(toPhone, otp, dispName) {
+    const digits = normLockPhone(toPhone);
+    if (process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim()) {
+        const local10 = digits.length > 10 ? digits.slice(-10) : digits;
+        const resp = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+            method: 'POST',
+            headers: {
+                'authorization': process.env.FAST2SMS_API_KEY.trim(),
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                route: 'q',
+                message: `Your ${dispName || 'Rojmel'} OTP is ${otp}. Valid for 10 minutes.`,
+                language: 'english',
+                flash: 0,
+                numbers: local10
+            })
+        });
+        if (!resp.ok) {
+            const errBody = await resp.text().catch(() => '');
+            throw new Error(`SMS failed (${resp.status}): ${errBody.slice(0, 150)}`);
+        }
+        return true;
+    }
+    if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PHONE_NUMBER) {
+        const sid = process.env.TWILIO_ACCOUNT_SID.trim();
+        const auth = Buffer.from(`${sid}:${process.env.TWILIO_AUTH_TOKEN.trim()}`).toString('base64');
+        const toE164 = digits.length === 10 ? `+91${digits}` : `+${digits}`;
+        const form = new URLSearchParams({
+            To: toE164,
+            From: process.env.TWILIO_PHONE_NUMBER.trim(),
+            Body: `Your ${dispName || 'Rojmel'} OTP is ${otp}. Valid for 10 minutes.`
+        });
+        const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+            method: 'POST',
+            headers: { 'Authorization': `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: form.toString()
+        });
+        if (!resp.ok) {
+            const errBody = await resp.text().catch(() => '');
+            throw new Error(`Twilio SMS failed (${resp.status}): ${errBody.slice(0, 150)}`);
+        }
+        return true;
+    }
+    throw new Error('SMS OTP is not configured.');
+}
+async function verifyAndConsumeLockOtp(acc, rawOtp, saveFn) {
+    const otp = String(rawOtp || '').replace(/\D/g, '');
+    if (!acc.otpHash || !acc.otpExpiresAt) {
+        return { ok: false, status: 400, error: 'Please request an OTP first.' };
+    }
+    if (Date.now() > Number(acc.otpExpiresAt)) {
+        acc.otpHash = ''; acc.otpExpiresAt = 0; acc.otpAttempts = 0;
+        await saveFn();
+        return { ok: false, status: 401, error: 'OTP expired. Please request a new OTP.' };
+    }
+    if (Number(acc.otpAttempts || 0) >= 5) {
+        acc.otpHash = ''; acc.otpExpiresAt = 0; acc.otpAttempts = 0;
+        await saveFn();
+        return { ok: false, status: 429, error: 'Too many wrong OTP attempts. Please request a new OTP.' };
+    }
+    const expected = hashLockOtp(acc.username, otp);
+    const matches = otp.length === 6 && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(acc.otpHash));
+    if (!matches) {
+        acc.otpAttempts = Number(acc.otpAttempts || 0) + 1;
+        await saveFn();
+        return { ok: false, status: 401, error: 'Invalid OTP. Please check the 6-digit code.' };
+    }
+    acc.otpHash = ''; acc.otpExpiresAt = 0; acc.otpAttempts = 0;
+    await saveFn();
+    return { ok: true };
+}
 async function getOrCreateLockAccountVercel(rawU) {
     const lower = String(rawU || 'valam').trim().toLowerCase() || 'valam';
     const disp = lower.charAt(0).toUpperCase() + lower.slice(1);
@@ -561,9 +638,12 @@ router.post('/auth/lock/setup', ensureDbAttempt, async (req, res) => {
         if (newPassword.length < 4) return res.status(400).json({ success: false, error: 'Password must be at least 4 characters.' });
 
         const { acc, isMem } = await getOrCreateLockAccountVercel(u);
+        const saveAcc = () => isMem ? Promise.resolve() : acc.save();
         if (acc.passwordHash) {
             const curOk = currentPassword && hashPassword(currentPassword, acc.salt) === acc.passwordHash;
             if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+            const otpCheck = await verifyAndConsumeLockOtp(acc, req.body.otp, saveAcc);
+            if (!otpCheck.ok) return res.status(otpCheck.status).json({ success: false, error: otpCheck.error });
         }
 
         if (!keepRecovery) {
@@ -613,6 +693,9 @@ router.post('/auth/lock/update-recovery', ensureDbAttempt, async (req, res) => {
         if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
         const curOk = currentPassword && hashPassword(currentPassword, acc.salt) === acc.passwordHash;
         if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+        const saveAcc = () => isMem ? Promise.resolve() : acc.save();
+        const otpCheck = await verifyAndConsumeLockOtp(acc, req.body.otp, saveAcc);
+        if (!otpCheck.ok) return res.status(otpCheck.status).json({ success: false, error: otpCheck.error });
 
         if (phone) acc.phone = phone;
         if (email) acc.email = email;
@@ -693,42 +776,67 @@ router.post('/auth/lock/send-otp', ensureDbAttempt, async (req, res) => {
     }
 });
 
+router.post('/auth/lock/send-change-otp', ensureDbAttempt, async (req, res) => {
+    try {
+        const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
+        const currentPassword = String(req.body.currentPassword || '');
+        const channel = String(req.body.channel || 'email').toLowerCase() === 'sms' ? 'sms' : 'email';
+        const { acc, isMem } = await getOrCreateLockAccountVercel(u);
+        if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
+        const curOk = currentPassword && hashPassword(currentPassword, acc.salt) === acc.passwordHash;
+        if (!curOk) return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+
+        const otp = String(crypto.randomInt(100000, 1000000));
+        let destinationMask = '';
+        if (channel === 'sms') {
+            const targetPhone = String(acc.phone || req.body.newPhone || '').trim();
+            if (normLockPhone(targetPhone).length < 6) {
+                return res.status(400).json({ success: false, error: 'No mobile number is saved on this account for SMS OTP.' });
+            }
+            if (!isOtpSmsConfigured()) {
+                return res.status(503).json({
+                    success: false,
+                    smsNotConfigured: true,
+                    error: 'SMS OTP is not configured on the server yet (needs FAST2SMS_API_KEY or Twilio keys in Vercel). Choose Email OTP instead.'
+                });
+            }
+            await sendLockOtpSms(targetPhone, otp, acc.displayName || 'Valam');
+            destinationMask = maskLockPhone(targetPhone);
+        } else {
+            const targetEmail = normLockEmail(acc.email || req.body.newEmail);
+            if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
+                return res.status(400).json({ success: false, error: 'No email address is saved on this account for Email OTP.' });
+            }
+            if (!isOtpEmailConfigured()) {
+                return res.status(503).json({
+                    success: false,
+                    emailNotConfigured: true,
+                    error: 'Email OTP is not configured on the server yet. Add GMAIL_USER + GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Vercel Environment Variables.'
+                });
+            }
+            await sendLockOtpEmail(targetEmail, otp, acc.displayName || 'Valam');
+            destinationMask = maskLockEmail(targetEmail);
+        }
+
+        acc.otpHash = hashLockOtp(acc.username, otp);
+        acc.otpExpiresAt = Date.now() + 10 * 60 * 1000;
+        acc.otpAttempts = 0;
+        if (!isMem) await acc.save();
+
+        res.json({ success: true, channel, destinationMask, expiresInMinutes: 10 });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message || 'Failed to send OTP.' });
+    }
+});
+
 router.post('/auth/lock/verify-otp', ensureDbAttempt, async (req, res) => {
     try {
         const u = (req.body.username || 'valam').trim().toLowerCase() || 'valam';
-        const otp = String(req.body.otp || '').replace(/\D/g, '');
         const { acc, isMem } = await getOrCreateLockAccountVercel(u);
         if (!acc.passwordHash) return res.status(400).json({ success: false, error: 'No password is set for this account.' });
-        if (!acc.otpHash || !acc.otpExpiresAt) {
-            return res.status(400).json({ success: false, error: 'Please request an OTP first.' });
-        }
-        if (Date.now() > Number(acc.otpExpiresAt)) {
-            acc.otpHash = '';
-            acc.otpExpiresAt = 0;
-            acc.otpAttempts = 0;
-            if (!isMem) await acc.save();
-            return res.status(401).json({ success: false, error: 'OTP expired. Please request a new OTP.' });
-        }
-        if (Number(acc.otpAttempts || 0) >= 5) {
-            acc.otpHash = '';
-            acc.otpExpiresAt = 0;
-            acc.otpAttempts = 0;
-            if (!isMem) await acc.save();
-            return res.status(429).json({ success: false, error: 'Too many wrong OTP attempts. Please request a new OTP.' });
-        }
-
-        const expected = hashLockOtp(acc.username, otp);
-        const matches = otp.length === 6 && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(acc.otpHash));
-        if (!matches) {
-            acc.otpAttempts = Number(acc.otpAttempts || 0) + 1;
-            if (!isMem) await acc.save();
-            return res.status(401).json({ success: false, error: 'Invalid OTP. Please check the 6-digit code in your email.' });
-        }
-
-        acc.otpHash = '';
-        acc.otpExpiresAt = 0;
-        acc.otpAttempts = 0;
-        if (!isMem) await acc.save();
+        const saveAcc = () => isMem ? Promise.resolve() : acc.save();
+        const check = await verifyAndConsumeLockOtp(acc, req.body.otp, saveAcc);
+        if (!check.ok) return res.status(check.status).json({ success: false, error: check.error });
 
         const resetToken = generateResetToken(acc.username, Number(acc.pwVersion) || 1);
         res.json({ success: true, resetToken });

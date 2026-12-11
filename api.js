@@ -2733,42 +2733,65 @@
                     <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Choose what you want to update below.</div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; background:#F3EFE4; padding:4px; border-radius:12px;">
                         <button id="lock-tab-pw" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:#0F172A; color:#fff;">🔑 Change Password</button>
-                        <button id="lock-tab-rec" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:transparent; color:#333;">📱 Email &amp; Number</button>
+                        <button id="lock-tab-rec" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:transparent; color:#333;">📱 Email / Number</button>
                     </div>
-                    <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CURRENT PASSWORD</label>
-                        <div style="position:relative;">
-                            <input id="lock-cur-pw" type="password" placeholder="Enter current password" style="${inpCss}padding-right:42px;" autocomplete="current-password">
-                            <button type="button" data-toggle-pw="lock-cur-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
-                        </div>
-                    </div>
-                    <div id="lock-pane-pw">
+                    <div id="lock-change-form-step">
                         <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">NEW PASSWORD (MIN 4 CHARS)</label>
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CURRENT PASSWORD</label>
                             <div style="position:relative;">
-                                <input id="lock-new-pw" type="password" placeholder="Enter new password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
-                                <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                                <input id="lock-cur-pw" type="password" placeholder="Enter current password" style="${inpCss}padding-right:42px;" autocomplete="current-password">
+                                <button type="button" data-toggle-pw="lock-cur-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                            </div>
+                        </div>
+                        <div id="lock-pane-pw">
+                            <div style="margin-bottom:10px;">
+                                <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">NEW PASSWORD (MIN 4 CHARS)</label>
+                                <div style="position:relative;">
+                                    <input id="lock-new-pw" type="password" placeholder="Enter new password" style="${inpCss}padding-right:42px;" autocomplete="new-password">
+                                    <button type="button" data-toggle-pw="lock-new-pw" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;cursor:pointer;font-size:16px;">👁️</button>
+                                </div>
+                            </div>
+                            <div style="margin-bottom:10px;">
+                                <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM NEW PASSWORD</label>
+                                <input id="lock-conf-pw" type="password" placeholder="Re-enter new password" style="${inpCss}" autocomplete="new-password">
+                            </div>
+                        </div>
+                        <div id="lock-pane-rec" style="display:none;">
+                            ${savedParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">Saved: ' + escapeHtml(savedParts.join('  ·  ')) + '</div>' : ''}
+                            <div style="margin-bottom:8px;">
+                                <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CHOOSE ONE TO UPDATE</label>
+                                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; background:#F3EFE4; padding:4px; border-radius:10px;">
+                                    <button id="lock-pick-phone" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:#fff; color:#0F172A; box-shadow:0 1px 3px rgba(0,0,0,0.08);">📱 Mobile Number</button>
+                                    <button id="lock-pick-email" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:transparent; color:#555;">📧 Email Address</button>
+                                </div>
+                            </div>
+                            <div style="margin-bottom:10px;">
+                                <label id="lock-rec-single-lbl" style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 NEW MOBILE NUMBER</label>
+                                <input id="lock-rec-single" type="tel" placeholder="${meta.phoneMask ? 'Current: ' + escapeHtml(meta.phoneMask) + ' — enter new number' : 'e.g. 9876543210'}" style="${inpCss}">
                             </div>
                         </div>
                         <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CONFIRM NEW PASSWORD</label>
-                            <input id="lock-conf-pw" type="password" placeholder="Re-enter new password" style="${inpCss}" autocomplete="new-password">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">SEND OTP ON (CHOOSE ONE)</label>
+                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; background:#F3EFE4; padding:4px; border-radius:10px;">
+                                <button id="lock-otp-ch-email" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:#fff; color:#0F172A; box-shadow:0 1px 3px rgba(0,0,0,0.08);">📧 Email${meta.emailMask ? ' (' + escapeHtml(meta.emailMask) + ')' : ''}</button>
+                                <button id="lock-otp-ch-sms" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:transparent; color:#555;">📱 Mobile${meta.phoneMask ? ' (' + escapeHtml(meta.phoneMask) + ')' : ''}</button>
+                            </div>
+                        </div>
+                        <button id="lock-change-send-otp-btn" type="button" style="${btnPrimary}">Send OTP &amp; Continue</button>
+                    </div>
+                    <div id="lock-change-otp-step" style="display:none;">
+                        <div id="lock-change-otp-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent.</div>
+                        <div style="margin-bottom:10px;">
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT OTP</label>
+                            <input id="lock-change-otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="${inpCss}text-align:center;font-size:20px;font-weight:800;letter-spacing:6px;" autocomplete="one-time-code">
+                        </div>
+                        <button id="lock-change-verify-save-btn" type="button" style="${btnPrimary}">Verify OTP &amp; Save</button>
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+                            <button id="lock-change-resend-btn" type="button" style="background:none;border:none;color:#1a3a8a;font-size:12.5px;font-weight:700;cursor:pointer;">↻ Resend OTP</button>
+                            <button id="lock-change-back-btn" type="button" style="background:none;border:none;color:#5A5A5A;font-size:12px;font-weight:600;cursor:pointer;">← Edit Details</button>
                         </div>
                     </div>
-                    <div id="lock-pane-rec" style="display:none;">
-                        ${savedParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">Saved: ' + escapeHtml(savedParts.join('  ·  ')) + '</div>' : ''}
-                        <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 NEW MOBILE NUMBER</label>
-                            <input id="lock-rec-phone" type="tel" placeholder="${meta.phoneMask ? 'Leave blank to keep ' + escapeHtml(meta.phoneMask) : 'e.g. 9876543210'}" style="${inpCss}">
-                        </div>
-                        <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 NEW EMAIL ADDRESS (FOR OTP)</label>
-                            <input id="lock-rec-email" type="email" placeholder="${meta.emailMask ? 'Leave blank to keep ' + escapeHtml(meta.emailMask) : 'e.g. name@gmail.com'}" style="${inpCss}">
-                        </div>
-                    </div>
-                    <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
-                    <button id="lock-change-pw-submit" type="button" style="${btnPrimary}">Save New Password</button>
-                    <button id="lock-change-rec-submit" type="button" style="${btnPrimary}display:none;">Save Email &amp; Number</button>
+                    <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-top:8px;"></div>
                     <div style="text-align:center; margin-top:10px;"><button id="lock-disable-btn" type="button" style="background:none;border:none;color:#C24E1E;font-size:12px;font-weight:700;cursor:pointer;">Turn Off Password Lock</button></div>`;
             }
         } else if (mode === 'forgot') {
@@ -2921,97 +2944,208 @@
                 const tabRec = document.getElementById('lock-tab-rec');
                 const panePw = document.getElementById('lock-pane-pw');
                 const paneRec = document.getElementById('lock-pane-rec');
-                const btnPw = document.getElementById('lock-change-pw-submit');
-                const btnRec = document.getElementById('lock-change-rec-submit');
+                const pickPhone = document.getElementById('lock-pick-phone');
+                const pickEmail = document.getElementById('lock-pick-email');
+                const recLbl = document.getElementById('lock-rec-single-lbl');
+                const recSingle = document.getElementById('lock-rec-single');
+                const chEmailBtn = document.getElementById('lock-otp-ch-email');
+                const chSmsBtn = document.getElementById('lock-otp-ch-sms');
+                const formStep = document.getElementById('lock-change-form-step');
+                const otpStep = document.getElementById('lock-change-otp-step');
+                const sendOtpBtn = document.getElementById('lock-change-send-otp-btn');
+                const verifySaveBtn = document.getElementById('lock-change-verify-save-btn');
+                const resendOtpBtn = document.getElementById('lock-change-resend-btn');
+                const backEditBtn = document.getElementById('lock-change-back-btn');
+
+                let activeTab = 'pw';
+                let recField = 'phone';
+                let otpChannel = 'email';
+
+                const setSegStyle = (btn, active) => {
+                    if (!btn) return;
+                    if (active) {
+                        btn.style.background = '#fff'; btn.style.color = '#0F172A';
+                        btn.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
+                    } else {
+                        btn.style.background = 'transparent'; btn.style.color = '#555';
+                        btn.style.boxShadow = 'none';
+                    }
+                };
                 const switchTab = (tab) => {
+                    activeTab = tab;
                     const errEl = document.getElementById('lock-err');
                     if (errEl) errEl.style.display = 'none';
                     if (tab === 'pw') {
                         tabPw.style.background = '#0F172A'; tabPw.style.color = '#fff';
                         tabRec.style.background = 'transparent'; tabRec.style.color = '#333';
                         panePw.style.display = 'block'; paneRec.style.display = 'none';
-                        btnPw.style.display = 'block'; btnRec.style.display = 'none';
                     } else {
                         tabRec.style.background = '#0F172A'; tabRec.style.color = '#fff';
                         tabPw.style.background = 'transparent'; tabPw.style.color = '#333';
                         paneRec.style.display = 'block'; panePw.style.display = 'none';
-                        btnRec.style.display = 'block'; btnPw.style.display = 'none';
                     }
                 };
+                const switchRecField = (field) => {
+                    recField = field;
+                    const errEl = document.getElementById('lock-err');
+                    if (errEl) errEl.style.display = 'none';
+                    setSegStyle(pickPhone, field === 'phone');
+                    setSegStyle(pickEmail, field === 'email');
+                    if (recSingle) recSingle.value = '';
+                    if (field === 'phone') {
+                        if (recLbl) recLbl.textContent = '📱 NEW MOBILE NUMBER';
+                        if (recSingle) {
+                            recSingle.type = 'tel';
+                            recSingle.placeholder = meta.phoneMask ? ('Current: ' + meta.phoneMask + ' — enter new number') : 'e.g. 9876543210';
+                        }
+                    } else {
+                        if (recLbl) recLbl.textContent = '📧 NEW EMAIL ADDRESS';
+                        if (recSingle) {
+                            recSingle.type = 'email';
+                            recSingle.placeholder = meta.emailMask ? ('Current: ' + meta.emailMask + ' — enter new email') : 'e.g. name@gmail.com';
+                        }
+                    }
+                };
+                const switchOtpChannel = (ch) => {
+                    otpChannel = ch;
+                    const errEl = document.getElementById('lock-err');
+                    if (errEl) errEl.style.display = 'none';
+                    setSegStyle(chEmailBtn, ch === 'email');
+                    setSegStyle(chSmsBtn, ch === 'sms');
+                };
+
                 tabPw?.addEventListener('click', () => switchTab('pw'));
                 tabRec?.addEventListener('click', () => switchTab('rec'));
+                pickPhone?.addEventListener('click', () => switchRecField('phone'));
+                pickEmail?.addEventListener('click', () => switchRecField('email'));
+                chEmailBtn?.addEventListener('click', () => switchOtpChannel('email'));
+                chSmsBtn?.addEventListener('click', () => switchOtpChannel('sms'));
 
-                btnPw?.addEventListener('click', async () => {
+                const validateChangeInputs = () => {
                     const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
-                    const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
-                    const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
-                    if (!curPw) return showErr('Enter your current password.');
-                    if (newPw.length < 4) return showErr('New password must be at least 4 characters.');
-                    if (newPw !== confPw) return showErr('New passwords do not match.');
+                    if (!curPw) return { error: 'Enter your current password.' };
+                    if (activeTab === 'pw') {
+                        const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
+                        const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
+                        if (newPw.length < 4) return { error: 'New password must be at least 4 characters.' };
+                        if (newPw !== confPw) return { error: 'New passwords do not match.' };
+                        return { curPw, newPw };
+                    }
+                    const val = (recSingle?.value || '').trim();
+                    if (recField === 'phone') {
+                        if (_normPhoneSimple(val).length < 6) return { error: 'Please enter a valid mobile number.' };
+                        return { curPw, phone: val, email: '' };
+                    }
+                    const normEmail = val.toLowerCase();
+                    if (!normEmail || !normEmail.includes('@') || !normEmail.includes('.')) {
+                        return { error: 'Please enter a valid email address.' };
+                    }
+                    return { curPw, phone: '', email: normEmail };
+                };
 
-                    if (isBackendActive) {
-                        try {
+                const requestChangeOtp = async () => {
+                    const parsed = validateChangeInputs();
+                    if (parsed.error) return showErr(parsed.error);
+                    if (!isBackendActive) {
+                        return showErr('Cannot send OTP while offline. Please connect to internet/server.');
+                    }
+                    if (sendOtpBtn) { sendOtpBtn.disabled = true; sendOtpBtn.textContent = 'Sending OTP...'; }
+                    if (resendOtpBtn) { resendOtpBtn.disabled = true; resendOtpBtn.textContent = 'Sending...'; }
+                    try {
+                        const res = await fetch(API_BASE + '/api/auth/lock/send-change-otp', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                username: u,
+                                currentPassword: parsed.curPw,
+                                channel: otpChannel,
+                                newEmail: parsed.email || '',
+                                newPhone: parsed.phone || ''
+                            })
+                        });
+                        const d = await res.json();
+                        if (!res.ok || !d.success) return showErr(d.error || 'Could not send OTP.');
+                        const errEl = document.getElementById('lock-err');
+                        if (errEl) errEl.style.display = 'none';
+                        if (formStep) formStep.style.display = 'none';
+                        if (otpStep) otpStep.style.display = 'block';
+                        const msgEl = document.getElementById('lock-change-otp-msg');
+                        if (msgEl) {
+                            const via = d.channel === 'sms' ? 'mobile' : 'email';
+                            msgEl.textContent = `✓ 6-digit OTP sent to your ${via} ${d.destinationMask || ''} (valid ${d.expiresInMinutes || 10} min)`;
+                        }
+                        setTimeout(() => document.getElementById('lock-change-otp-input')?.focus(), 40);
+                    } catch (e) {
+                        return showErr('Network error sending OTP.');
+                    } finally {
+                        if (sendOtpBtn) { sendOtpBtn.disabled = false; sendOtpBtn.textContent = 'Send OTP & Continue'; }
+                        if (resendOtpBtn) { resendOtpBtn.disabled = false; resendOtpBtn.textContent = '↻ Resend OTP'; }
+                    }
+                };
+
+                const submitChangeWithOtp = async () => {
+                    const parsed = validateChangeInputs();
+                    if (parsed.error) return showErr(parsed.error);
+                    const otp = (document.getElementById('lock-change-otp-input')?.value || '').replace(/\D/g, '');
+                    if (otp.length !== 6) return showErr('Please enter the 6-digit OTP.');
+                    if (verifySaveBtn) { verifySaveBtn.disabled = true; verifySaveBtn.textContent = 'Verifying & Saving...'; }
+                    try {
+                        if (activeTab === 'pw') {
                             const res = await fetch(API_BASE + '/api/auth/lock/setup', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ username: u, currentPassword: curPw, newPassword: newPw, keepRecovery: true })
+                                body: JSON.stringify({
+                                    username: u,
+                                    currentPassword: parsed.curPw,
+                                    newPassword: parsed.newPw,
+                                    keepRecovery: true,
+                                    otp
+                                })
                             });
                             const d = await res.json();
                             if (!res.ok || !d.success) return showErr(d.error || 'Could not change password.');
                             if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
                             _saveLockMeta(u, d);
                             _trustCurrentDevice(u, d.pwVersion, true);
-                        } catch (e) { return showErr('Network error changing password.'); }
-                    } else {
-                        const off = _readJsonLocal(_getLockOfflineKey(u)) || {};
-                        if (off.pwHashHex && (await _offlineDigest(curPw, off.salt)) !== off.pwHashHex) {
-                            return showErr('Current password is incorrect.');
-                        }
-                        const salt = 'off_' + Date.now();
-                        off.salt = salt;
-                        off.pwHashHex = await _offlineDigest(newPw, salt);
-                        off.pwVersion = (Number(off.pwVersion) || 1) + 1;
-                        _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(off));
-                        _saveLockMeta(u, { hasPassword: true, pwVersion: off.pwVersion, phoneMask: off.phoneMask || '', emailMask: off.emailMask || '' });
-                        _trustCurrentDevice(u, off.pwVersion, true);
-                    }
-                    updateHeaderLockBtn();
-                    _closeLockOverlay();
-                    showNotificationToast('🔑 Password changed successfully!');
-                });
-
-                btnRec?.addEventListener('click', async () => {
-                    const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
-                    const phone = (document.getElementById('lock-rec-phone')?.value || '').trim();
-                    const email = (document.getElementById('lock-rec-email')?.value || '').trim().toLowerCase();
-                    if (!curPw) return showErr('Enter your current password.');
-                    if (!phone && !email) return showErr('Enter a new mobile number or email address.');
-                    if (phone && _normPhoneSimple(phone).length < 6) return showErr('Please enter a valid mobile number.');
-                    if (email && (!email.includes('@') || !email.includes('.'))) return showErr('Please enter a valid email address.');
-
-                    if (isBackendActive) {
-                        try {
+                            updateHeaderLockBtn();
+                            _closeLockOverlay();
+                            showNotificationToast('🔑 Password changed successfully!');
+                        } else {
                             const res = await fetch(API_BASE + '/api/auth/lock/update-recovery', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ username: u, currentPassword: curPw, phone, email })
+                                body: JSON.stringify({
+                                    username: u,
+                                    currentPassword: parsed.curPw,
+                                    phone: parsed.phone,
+                                    email: parsed.email,
+                                    otp
+                                })
                             });
                             const d = await res.json();
-                            if (!res.ok || !d.success) return showErr(d.error || 'Could not update email/number.');
+                            if (!res.ok || !d.success) return showErr(d.error || 'Could not update detail.');
                             _saveLockMeta(u, d);
-                        } catch (e) { return showErr('Network error updating email/number.'); }
-                    } else {
-                        const off = _readJsonLocal(_getLockOfflineKey(u)) || {};
-                        if (off.pwHashHex && (await _offlineDigest(curPw, off.salt)) !== off.pwHashHex) {
-                            return showErr('Current password is incorrect.');
+                            _closeLockOverlay();
+                            showNotificationToast(recField === 'phone' ? '📱 Mobile number updated!' : '📧 Email address updated!');
                         }
-                        if (phone) { off.phone = phone; off.phoneMask = _maskPhoneClient(phone); }
-                        if (email) { off.email = email; off.emailMask = _maskEmailClient(email); }
-                        _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(off));
-                        _saveLockMeta(u, { hasPassword: true, pwVersion: Number(off.pwVersion) || 1, phoneMask: off.phoneMask || '', emailMask: off.emailMask || '' });
+                    } catch (e) {
+                        return showErr('Network error saving change.');
+                    } finally {
+                        if (verifySaveBtn) { verifySaveBtn.disabled = false; verifySaveBtn.textContent = 'Verify OTP & Save'; }
                     }
-                    _closeLockOverlay();
-                    showNotificationToast('📱 Recovery email & mobile updated!');
+                };
+
+                sendOtpBtn?.addEventListener('click', requestChangeOtp);
+                resendOtpBtn?.addEventListener('click', requestChangeOtp);
+                verifySaveBtn?.addEventListener('click', submitChangeWithOtp);
+                backEditBtn?.addEventListener('click', () => {
+                    const errEl = document.getElementById('lock-err');
+                    if (errEl) errEl.style.display = 'none';
+                    if (otpStep) otpStep.style.display = 'none';
+                    if (formStep) formStep.style.display = 'block';
+                });
+                document.getElementById('lock-change-otp-input')?.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); submitChangeWithOtp(); }
                 });
             }
 
