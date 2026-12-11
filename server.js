@@ -408,7 +408,8 @@ function hashLockOtp(username, otp) {
     return crypto.createHmac('sha256', AUTH_SECRET).update(`otp:${username}:${String(otp).trim()}`).digest('hex');
 }
 function getGmailOtpCreds() {
-    const user = (process.env.GMAIL_USER || process.env.EMAIL_USER || '').trim();
+    let user = (process.env.GMAIL_USER || process.env.EMAIL_USER || '').trim().replace(/^["']|["']$/g, '');
+    if (user && !user.includes('@')) user += '@gmail.com';
     const pass = String(
         process.env.GMAIL_APP_PASSWORD ||
         process.env.GMAIL_PASSWORD ||
@@ -416,7 +417,7 @@ function getGmailOtpCreds() {
         process.env.EMAIL_APP_PASSWORD ||
         process.env.EMAIL_PASS ||
         ''
-    ).replace(/\s+/g, '');
+    ).trim().replace(/^["']|["']$/g, '').replace(/\s+/g, '');
     return (user && pass) ? { user, pass } : null;
 }
 function isOtpEmailConfigured() {
@@ -477,7 +478,15 @@ async function sendLockOtpEmail(toEmail, otp, dispName) {
         throw new Error('No email provider configured.');
     }
 
-    await transporter.sendMail({ from: fromAddr, to: toEmail, subject, text, html });
+    try {
+        await transporter.sendMail({ from: fromAddr, to: toEmail, subject, text, html });
+    } catch (mailErr) {
+        const msg = String(mailErr && mailErr.message || '');
+        if (msg.includes('535') || msg.includes('BadCredentials') || msg.includes('Invalid login')) {
+            throw new Error('Gmail rejected GMAIL_USER / GMAIL_APP_PASSWORD (535). Use a 16-letter Google App Password (NOT your normal Gmail password) for the same Gmail account in Vercel, then Redeploy.');
+        }
+        throw mailErr;
+    }
     return true;
 }
 async function getOrCreateLockAccount(rawU) {
