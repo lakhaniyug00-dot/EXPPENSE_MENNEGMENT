@@ -2800,19 +2800,19 @@
             if (meta.emailMask) hintParts.push('📧 ' + meta.emailMask);
             bodyHtml = `
                 <div style="font-size:20px; font-weight:800; color:#1A1A1A; margin-bottom:4px;">🔑 Forgot Password</div>
-                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter your registered mobile number <b>OR</b> email address. A 6-digit OTP will be sent to your registered email.</div>
+                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter your registered mobile number <b>OR</b> email address to get a 6-digit OTP.</div>
                 ${hintParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: ' + escapeHtml(hintParts.join('  ·  ')) + '</div>' : ''}
                 <div id="lock-forgot-step1">
                     <div style="margin-bottom:10px;">
                         <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER OR 📧 EMAIL ADDRESS</label>
                         <input id="lock-rec-identifier" type="text" placeholder="Enter mobile number or email" style="${inpCss}" autocomplete="off">
                     </div>
-                    <button id="lock-rec-send-otp-btn" type="button" style="${btnPrimary}">Send OTP to Email</button>
+                    <button id="lock-rec-send-otp-btn" type="button" style="${btnPrimary}">Send OTP</button>
                 </div>
                 <div id="lock-forgot-otp-step" style="display:none;">
-                    <div id="lock-otp-sent-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent to your email.</div>
+                    <div id="lock-otp-sent-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent.</div>
                     <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT EMAIL OTP</label>
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT OTP</label>
                         <input id="lock-otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="${inpCss}text-align:center;font-size:20px;font-weight:800;letter-spacing:6px;" autocomplete="one-time-code">
                     </div>
                     <button id="lock-otp-verify-btn" type="button" style="${btnPrimary}">Verify OTP &amp; Continue</button>
@@ -3204,13 +3204,20 @@
                     document.getElementById('lock-forgot-otp-step').style.display = 'block';
                     const sentMsgEl = document.getElementById('lock-otp-sent-msg');
                     if (sentMsgEl) {
-                        sentMsgEl.textContent = `✓ 6-digit OTP sent to ${d.emailMask || 'your email'} (valid ${d.expiresInMinutes || 10} min)`;
+                        const dest = d.destinationMask || d.emailMask || '';
+                        if (d.channel === 'sms') {
+                            sentMsgEl.textContent = `✓ 6-digit SMS OTP sent to mobile ${dest} (valid ${d.expiresInMinutes || 10} min)`;
+                        } else if (d.smsFallback) {
+                            sentMsgEl.textContent = `✓ Mobile SMS not enabled on server — 6-digit OTP sent to email ${dest} instead (valid ${d.expiresInMinutes || 10} min)`;
+                        } else {
+                            sentMsgEl.textContent = `✓ 6-digit OTP sent to ${dest || 'your email'} (valid ${d.expiresInMinutes || 10} min)`;
+                        }
                     }
                     setTimeout(() => document.getElementById('lock-otp-input')?.focus(), 40);
                 } catch (e) {
-                    return showErr('Network error sending Email OTP.');
+                    return showErr('Network error sending OTP.');
                 } finally {
-                    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Send OTP to Email'; }
+                    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Send OTP'; }
                     if (resendBtn) { resendBtn.disabled = false; resendBtn.textContent = '↻ Resend OTP'; }
                 }
             };

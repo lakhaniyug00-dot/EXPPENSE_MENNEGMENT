@@ -728,20 +728,32 @@ app.post('/api/auth/lock/send-otp', async (req, res) => {
             return res.status(401).json({ success: false, error: 'Mobile number or email does not match.' });
         }
 
-        const targetEmail = normLockEmail(acc.email);
-        if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
-            return res.status(400).json({ success: false, error: 'No email address is saved on this account for Email OTP.' });
-        }
-        if (!isOtpEmailConfigured()) {
-            return res.status(503).json({
-                success: false,
-                emailNotConfigured: true,
-                error: 'Email OTP is not configured on the server yet. Add GMAIL_USER + GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Vercel Environment Variables.'
-            });
-        }
-
         const otp = String(crypto.randomInt(100000, 1000000));
-        await sendLockOtpEmail(targetEmail, otp, acc.displayName || 'Valam');
+        let channel = 'email';
+        let smsFallback = false;
+        let destinationMask = '';
+
+        if (phoneOk && !emailOk && isOtpSmsConfigured()) {
+            await sendLockOtpSms(acc.phone, otp, acc.displayName || 'Valam');
+            channel = 'sms';
+            destinationMask = maskLockPhone(acc.phone);
+        } else {
+            const targetEmail = normLockEmail(acc.email);
+            if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
+                return res.status(400).json({ success: false, error: 'No email address is saved on this account for Email OTP.' });
+            }
+            if (!isOtpEmailConfigured()) {
+                return res.status(503).json({
+                    success: false,
+                    emailNotConfigured: true,
+                    error: 'Email OTP is not configured on the server yet. Add GMAIL_USER + GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Vercel Environment Variables.'
+                });
+            }
+            await sendLockOtpEmail(targetEmail, otp, acc.displayName || 'Valam');
+            channel = 'email';
+            smsFallback = Boolean(phoneOk && !emailOk);
+            destinationMask = maskLockEmail(targetEmail);
+        }
 
         acc.otpHash = hashLockOtp(acc.username, otp);
         acc.otpExpiresAt = Date.now() + 10 * 60 * 1000;
@@ -749,7 +761,7 @@ app.post('/api/auth/lock/send-otp', async (req, res) => {
         if (isLocal) saveLocalFileDb();
         else await acc.save();
 
-        res.json({ success: true, emailMask: maskLockEmail(targetEmail), expiresInMinutes: 10 });
+        res.json({ success: true, channel, smsFallback, destinationMask, emailMask: channel === 'email' ? destinationMask : '', expiresInMinutes: 10 });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message || 'Failed to send OTP email.' });
     }
