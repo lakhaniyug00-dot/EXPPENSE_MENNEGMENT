@@ -433,9 +433,21 @@ function verifyResetToken(token, username, pwVersion) {
 function hashLockOtp(username, otp) {
     return crypto.createHmac('sha256', AUTH_SECRET).update(`otp:${username}:${String(otp).trim()}`).digest('hex');
 }
+function getGmailOtpCreds() {
+    const user = (process.env.GMAIL_USER || process.env.EMAIL_USER || '').trim();
+    const pass = String(
+        process.env.GMAIL_APP_PASSWORD ||
+        process.env.GMAIL_PASSWORD ||
+        process.env.GMAIL_PASS ||
+        process.env.EMAIL_APP_PASSWORD ||
+        process.env.EMAIL_PASS ||
+        ''
+    ).replace(/\s+/g, '');
+    return (user && pass) ? { user, pass } : null;
+}
 function isOtpEmailConfigured() {
     if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) return true;
-    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) return true;
+    if (getGmailOtpCreds()) return true;
     if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) return true;
     return false;
 }
@@ -469,16 +481,15 @@ async function sendLockOtpEmail(toEmail, otp, dispName) {
 
     let transporter;
     let fromAddr;
-    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
-        const gUser = process.env.GMAIL_USER.trim();
-        const gPass = String(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+    const gmailCreds = getGmailOtpCreds();
+    if (gmailCreds) {
         transporter = nodemailer.createTransport({
             host: 'smtp.gmail.com',
             port: 465,
             secure: true,
-            auth: { user: gUser, pass: gPass }
+            auth: { user: gmailCreds.user, pass: gmailCreds.pass }
         });
-        fromAddr = (process.env.EMAIL_FROM || `"${appLabel} App" <${gUser}>`).trim();
+        fromAddr = (process.env.EMAIL_FROM || `"${appLabel} App" <${gmailCreds.user}>`).trim();
     } else if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
         const port = Number(process.env.SMTP_PORT || 587);
         transporter = nodemailer.createTransport({
