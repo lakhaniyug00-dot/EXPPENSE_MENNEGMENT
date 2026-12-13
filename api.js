@@ -2698,7 +2698,7 @@
                         <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Set App Password</div>
                         ${(!meta.hasPassword || _isDeviceTrustedForMeta(u, meta)) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
                     </div>
-                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password, mobile number &amp; email once for Forgot Password recovery. This device stays remembered.</div>
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password &amp; email once for Forgot Password OTP recovery. This device stays remembered.</div>
                     <div style="margin-bottom:10px;">
                         <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">PASSWORD (MIN 4 CHARS)</label>
                         <div style="position:relative;">
@@ -2711,10 +2711,6 @@
                         <input id="lock-conf-pw" type="password" placeholder="Re-enter password" style="${inpCss}" autocomplete="new-password">
                     </div>
                     <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER (OPTIONAL FOR RECOVERY)</label>
-                        <input id="lock-phone" type="tel" placeholder="e.g. 9876543210" style="${inpCss}">
-                    </div>
-                    <div style="margin-bottom:10px;">
                         <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 EMAIL ADDRESS (REQUIRED FOR OTP)</label>
                         <input id="lock-email" type="email" placeholder="e.g. name@gmail.com" style="${inpCss}">
                     </div>
@@ -2722,18 +2718,15 @@
                     <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Remember This Device</button>
                     ${!meta.hasPassword ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}`;
             } else {
-                const savedParts = [];
-                if (meta.phoneMask) savedParts.push('📱 ' + meta.phoneMask);
-                if (meta.emailMask) savedParts.push('📧 ' + meta.emailMask);
                 bodyHtml = `
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Security &amp; Recovery</div>
+                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Security &amp; Email</div>
                         ${_isDeviceTrustedForMeta(u, meta) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
                     </div>
-                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Choose what you want to update below.</div>
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Choose what you want to update below. Email OTP verifies every change.</div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; background:#F3EFE4; padding:4px; border-radius:12px;">
                         <button id="lock-tab-pw" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:#0F172A; color:#fff;">🔑 Change Password</button>
-                        <button id="lock-tab-rec" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:transparent; color:#333;">📱 Email / Number</button>
+                        <button id="lock-tab-rec" type="button" style="padding:9px 8px; border:none; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; background:transparent; color:#333;">📧 Change Email</button>
                     </div>
                     <div id="lock-change-form-step">
                         <div style="margin-bottom:10px;">
@@ -2757,32 +2750,18 @@
                             </div>
                         </div>
                         <div id="lock-pane-rec" style="display:none;">
-                            ${savedParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">Saved: ' + escapeHtml(savedParts.join('  ·  ')) + '</div>' : ''}
-                            <div style="margin-bottom:8px;">
-                                <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">CHOOSE ONE TO UPDATE</label>
-                                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; background:#F3EFE4; padding:4px; border-radius:10px;">
-                                    <button id="lock-pick-phone" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:#fff; color:#0F172A; box-shadow:0 1px 3px rgba(0,0,0,0.08);">📱 Mobile Number</button>
-                                    <button id="lock-pick-email" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:transparent; color:#555;">📧 Email Address</button>
-                                </div>
-                            </div>
+                            ${meta.emailMask ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">Saved Email: 📧 ' + escapeHtml(meta.emailMask) + '</div>' : ''}
                             <div style="margin-bottom:10px;">
-                                <label id="lock-rec-single-lbl" style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 NEW MOBILE NUMBER</label>
-                                <input id="lock-rec-single" type="tel" placeholder="${meta.phoneMask ? 'Current: ' + escapeHtml(meta.phoneMask) + ' — enter new number' : 'e.g. 9876543210'}" style="${inpCss}">
+                                <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 NEW EMAIL ADDRESS</label>
+                                <input id="lock-rec-single" type="email" placeholder="${meta.emailMask ? 'Current: ' + escapeHtml(meta.emailMask) + ' — enter new email' : 'e.g. name@gmail.com'}" style="${inpCss}">
                             </div>
                         </div>
-                        <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">SEND OTP ON (CHOOSE ONE)</label>
-                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; background:#F3EFE4; padding:4px; border-radius:10px;">
-                                <button id="lock-otp-ch-email" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:#fff; color:#0F172A; box-shadow:0 1px 3px rgba(0,0,0,0.08);">📧 Email${meta.emailMask ? ' (' + escapeHtml(meta.emailMask) + ')' : ''}</button>
-                                <button id="lock-otp-ch-sms" type="button" style="padding:7px 6px; border:none; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; background:transparent; color:#555;">📱 Mobile${meta.phoneMask ? ' (' + escapeHtml(meta.phoneMask) + ')' : ''}</button>
-                            </div>
-                        </div>
-                        <button id="lock-change-send-otp-btn" type="button" style="${btnPrimary}">Send OTP &amp; Continue</button>
+                        <button id="lock-change-send-otp-btn" type="button" style="${btnPrimary}">Send OTP to Email</button>
                     </div>
                     <div id="lock-change-otp-step" style="display:none;">
-                        <div id="lock-change-otp-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent.</div>
+                        <div id="lock-change-otp-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent to your email.</div>
                         <div style="margin-bottom:10px;">
-                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT OTP</label>
+                            <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT EMAIL OTP</label>
                             <input id="lock-change-otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="${inpCss}text-align:center;font-size:20px;font-weight:800;letter-spacing:6px;" autocomplete="one-time-code">
                         </div>
                         <button id="lock-change-verify-save-btn" type="button" style="${btnPrimary}">Verify OTP &amp; Save</button>
@@ -2795,30 +2774,27 @@
                     <div style="text-align:center; margin-top:10px;"><button id="lock-disable-btn" type="button" style="background:none;border:none;color:#C24E1E;font-size:12px;font-weight:700;cursor:pointer;">Turn Off Password Lock</button></div>`;
             }
         } else if (mode === 'forgot') {
-            const hintParts = [];
-            if (meta.phoneMask) hintParts.push('📱 ' + meta.phoneMask);
-            if (meta.emailMask) hintParts.push('📧 ' + meta.emailMask);
             bodyHtml = `
                 <div style="font-size:20px; font-weight:800; color:#1A1A1A; margin-bottom:4px;">🔑 Forgot Password</div>
-                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter your registered mobile number <b>OR</b> email address to get a 6-digit OTP.</div>
-                ${hintParts.length ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: ' + escapeHtml(hintParts.join('  ·  ')) + '</div>' : ''}
+                <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Enter your registered email address to receive a 6-digit OTP.</div>
+                ${meta.emailMask ? '<div style="background:#EDF4F0;border:1px solid #b7dfc8;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px;">Registered: 📧 ' + escapeHtml(meta.emailMask) + '</div>' : ''}
                 <div id="lock-forgot-step1">
                     <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📱 MOBILE NUMBER OR 📧 EMAIL ADDRESS</label>
-                        <input id="lock-rec-identifier" type="text" placeholder="Enter mobile number or email" style="${inpCss}" autocomplete="off">
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">📧 EMAIL ADDRESS</label>
+                        <input id="lock-rec-identifier" type="email" placeholder="Enter registered email" style="${inpCss}" autocomplete="email">
                     </div>
-                    <button id="lock-rec-send-otp-btn" type="button" style="${btnPrimary}">Send OTP</button>
+                    <button id="lock-rec-send-otp-btn" type="button" style="${btnPrimary}">Send OTP to Email</button>
                 </div>
                 <div id="lock-forgot-otp-step" style="display:none;">
-                    <div id="lock-otp-sent-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent.</div>
+                    <div id="lock-otp-sent-msg" style="background:#EDF4F0;color:#285e42;padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;">✓ 6-digit OTP sent to your email.</div>
                     <div style="margin-bottom:10px;">
-                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT OTP</label>
+                        <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">🔢 ENTER 6-DIGIT EMAIL OTP</label>
                         <input id="lock-otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="${inpCss}text-align:center;font-size:20px;font-weight:800;letter-spacing:6px;" autocomplete="one-time-code">
                     </div>
                     <button id="lock-otp-verify-btn" type="button" style="${btnPrimary}">Verify OTP &amp; Continue</button>
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
                         <button id="lock-otp-resend-btn" type="button" style="background:none;border:none;color:#1a3a8a;font-size:12.5px;font-weight:700;cursor:pointer;">↻ Resend OTP</button>
-                        <button id="lock-otp-change-id-btn" type="button" style="background:none;border:none;color:#5A5A5A;font-size:12px;font-weight:600;cursor:pointer;">Change Number / Email</button>
+                        <button id="lock-otp-change-id-btn" type="button" style="background:none;border:none;color:#5A5A5A;font-size:12px;font-weight:600;cursor:pointer;">Change Email</button>
                     </div>
                 </div>
                 <div id="lock-forgot-step2" style="display:none;">
@@ -2896,21 +2872,18 @@
                 const submitSetup = async () => {
                     const newPw = (document.getElementById('lock-new-pw')?.value || '').trim();
                     const confPw = (document.getElementById('lock-conf-pw')?.value || '').trim();
-                    const phone = (document.getElementById('lock-phone')?.value || '').trim();
                     const email = (document.getElementById('lock-email')?.value || '').trim().toLowerCase();
                     if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
                     if (newPw !== confPw) return showErr('Passwords do not match.');
-                    const hasPhone = _normPhoneSimple(phone).length >= 6;
                     const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
-                    if (!hasEmail) return showErr('Please enter a valid email address (used for Forgot Password OTP).');
-                    if (phone && !hasPhone) return showErr('Please enter a valid mobile number.');
+                    if (!hasEmail) return showErr('Please enter a valid email address (used for OTP).');
 
                     if (isBackendActive) {
                         try {
                             const res = await fetch(API_BASE + '/api/auth/lock/setup', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ username: u, currentPassword: '', newPassword: newPw, phone, email })
+                                body: JSON.stringify({ username: u, currentPassword: '', newPassword: newPw, email })
                             });
                             const d = await res.json();
                             if (!res.ok || !d.success) return showErr(d.error || 'Could not save password.');
@@ -2924,14 +2897,12 @@
                         const offRec = {
                             salt,
                             pwHashHex: await _offlineDigest(newPw, salt),
-                            phone,
                             email,
                             pwVersion,
-                            phoneMask: _maskPhoneClient(phone),
                             emailMask: _maskEmailClient(email)
                         };
                         _safeLocalSet(_getLockOfflineKey(u), JSON.stringify(offRec));
-                        _saveLockMeta(u, { hasPassword: true, pwVersion, phoneMask: offRec.phoneMask, emailMask: offRec.emailMask });
+                        _saveLockMeta(u, { hasPassword: true, pwVersion, emailMask: offRec.emailMask });
                         _trustCurrentDevice(u, pwVersion, true);
                     }
                     updateHeaderLockBtn();
@@ -2944,12 +2915,7 @@
                 const tabRec = document.getElementById('lock-tab-rec');
                 const panePw = document.getElementById('lock-pane-pw');
                 const paneRec = document.getElementById('lock-pane-rec');
-                const pickPhone = document.getElementById('lock-pick-phone');
-                const pickEmail = document.getElementById('lock-pick-email');
-                const recLbl = document.getElementById('lock-rec-single-lbl');
                 const recSingle = document.getElementById('lock-rec-single');
-                const chEmailBtn = document.getElementById('lock-otp-ch-email');
-                const chSmsBtn = document.getElementById('lock-otp-ch-sms');
                 const formStep = document.getElementById('lock-change-form-step');
                 const otpStep = document.getElementById('lock-change-otp-step');
                 const sendOtpBtn = document.getElementById('lock-change-send-otp-btn');
@@ -2958,19 +2924,7 @@
                 const backEditBtn = document.getElementById('lock-change-back-btn');
 
                 let activeTab = 'pw';
-                let recField = 'phone';
-                let otpChannel = 'email';
 
-                const setSegStyle = (btn, active) => {
-                    if (!btn) return;
-                    if (active) {
-                        btn.style.background = '#fff'; btn.style.color = '#0F172A';
-                        btn.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
-                    } else {
-                        btn.style.background = 'transparent'; btn.style.color = '#555';
-                        btn.style.boxShadow = 'none';
-                    }
-                };
                 const switchTab = (tab) => {
                     activeTab = tab;
                     const errEl = document.getElementById('lock-err');
@@ -2985,41 +2939,9 @@
                         paneRec.style.display = 'block'; panePw.style.display = 'none';
                     }
                 };
-                const switchRecField = (field) => {
-                    recField = field;
-                    const errEl = document.getElementById('lock-err');
-                    if (errEl) errEl.style.display = 'none';
-                    setSegStyle(pickPhone, field === 'phone');
-                    setSegStyle(pickEmail, field === 'email');
-                    if (recSingle) recSingle.value = '';
-                    if (field === 'phone') {
-                        if (recLbl) recLbl.textContent = '📱 NEW MOBILE NUMBER';
-                        if (recSingle) {
-                            recSingle.type = 'tel';
-                            recSingle.placeholder = meta.phoneMask ? ('Current: ' + meta.phoneMask + ' — enter new number') : 'e.g. 9876543210';
-                        }
-                    } else {
-                        if (recLbl) recLbl.textContent = '📧 NEW EMAIL ADDRESS';
-                        if (recSingle) {
-                            recSingle.type = 'email';
-                            recSingle.placeholder = meta.emailMask ? ('Current: ' + meta.emailMask + ' — enter new email') : 'e.g. name@gmail.com';
-                        }
-                    }
-                };
-                const switchOtpChannel = (ch) => {
-                    otpChannel = ch;
-                    const errEl = document.getElementById('lock-err');
-                    if (errEl) errEl.style.display = 'none';
-                    setSegStyle(chEmailBtn, ch === 'email');
-                    setSegStyle(chSmsBtn, ch === 'sms');
-                };
 
                 tabPw?.addEventListener('click', () => switchTab('pw'));
                 tabRec?.addEventListener('click', () => switchTab('rec'));
-                pickPhone?.addEventListener('click', () => switchRecField('phone'));
-                pickEmail?.addEventListener('click', () => switchRecField('email'));
-                chEmailBtn?.addEventListener('click', () => switchOtpChannel('email'));
-                chSmsBtn?.addEventListener('click', () => switchOtpChannel('sms'));
 
                 const validateChangeInputs = () => {
                     const curPw = (document.getElementById('lock-cur-pw')?.value || '').trim();
@@ -3031,23 +2953,18 @@
                         if (newPw !== confPw) return { error: 'New passwords do not match.' };
                         return { curPw, newPw };
                     }
-                    const val = (recSingle?.value || '').trim();
-                    if (recField === 'phone') {
-                        if (_normPhoneSimple(val).length < 6) return { error: 'Please enter a valid mobile number.' };
-                        return { curPw, phone: val, email: '' };
-                    }
-                    const normEmail = val.toLowerCase();
+                    const normEmail = (recSingle?.value || '').trim().toLowerCase();
                     if (!normEmail || !normEmail.includes('@') || !normEmail.includes('.')) {
                         return { error: 'Please enter a valid email address.' };
                     }
-                    return { curPw, phone: '', email: normEmail };
+                    return { curPw, email: normEmail };
                 };
 
                 const requestChangeOtp = async () => {
                     const parsed = validateChangeInputs();
                     if (parsed.error) return showErr(parsed.error);
                     if (!isBackendActive) {
-                        return showErr('Cannot send OTP while offline. Please connect to internet/server.');
+                        return showErr('Cannot send Email OTP while offline. Please connect to internet/server.');
                     }
                     if (sendOtpBtn) { sendOtpBtn.disabled = true; sendOtpBtn.textContent = 'Sending OTP...'; }
                     if (resendOtpBtn) { resendOtpBtn.disabled = true; resendOtpBtn.textContent = 'Sending...'; }
@@ -3058,27 +2975,24 @@
                             body: JSON.stringify({
                                 username: u,
                                 currentPassword: parsed.curPw,
-                                channel: otpChannel,
-                                newEmail: parsed.email || '',
-                                newPhone: parsed.phone || ''
+                                newEmail: parsed.email || ''
                             })
                         });
                         const d = await res.json();
-                        if (!res.ok || !d.success) return showErr(d.error || 'Could not send OTP.');
+                        if (!res.ok || !d.success) return showErr(d.error || 'Could not send Email OTP.');
                         const errEl = document.getElementById('lock-err');
                         if (errEl) errEl.style.display = 'none';
                         if (formStep) formStep.style.display = 'none';
                         if (otpStep) otpStep.style.display = 'block';
                         const msgEl = document.getElementById('lock-change-otp-msg');
                         if (msgEl) {
-                            const via = d.channel === 'sms' ? 'mobile' : 'email';
-                            msgEl.textContent = `✓ 6-digit OTP sent to your ${via} ${d.destinationMask || ''} (valid ${d.expiresInMinutes || 10} min)`;
+                            msgEl.textContent = `✓ 6-digit OTP sent to ${d.destinationMask || d.emailMask || 'your email'} (valid ${d.expiresInMinutes || 10} min)`;
                         }
                         setTimeout(() => document.getElementById('lock-change-otp-input')?.focus(), 40);
                     } catch (e) {
-                        return showErr('Network error sending OTP.');
+                        return showErr('Network error sending Email OTP.');
                     } finally {
-                        if (sendOtpBtn) { sendOtpBtn.disabled = false; sendOtpBtn.textContent = 'Send OTP & Continue'; }
+                        if (sendOtpBtn) { sendOtpBtn.disabled = false; sendOtpBtn.textContent = 'Send OTP to Email'; }
                         if (resendOtpBtn) { resendOtpBtn.disabled = false; resendOtpBtn.textContent = '↻ Resend OTP'; }
                     }
                 };
@@ -3087,7 +3001,7 @@
                     const parsed = validateChangeInputs();
                     if (parsed.error) return showErr(parsed.error);
                     const otp = (document.getElementById('lock-change-otp-input')?.value || '').replace(/\D/g, '');
-                    if (otp.length !== 6) return showErr('Please enter the 6-digit OTP.');
+                    if (otp.length !== 6) return showErr('Please enter the 6-digit Email OTP.');
                     if (verifySaveBtn) { verifySaveBtn.disabled = true; verifySaveBtn.textContent = 'Verifying & Saving...'; }
                     try {
                         if (activeTab === 'pw') {
@@ -3117,16 +3031,15 @@
                                 body: JSON.stringify({
                                     username: u,
                                     currentPassword: parsed.curPw,
-                                    phone: parsed.phone,
                                     email: parsed.email,
                                     otp
                                 })
                             });
                             const d = await res.json();
-                            if (!res.ok || !d.success) return showErr(d.error || 'Could not update detail.');
+                            if (!res.ok || !d.success) return showErr(d.error || 'Could not update email.');
                             _saveLockMeta(u, d);
                             _closeLockOverlay();
-                            showNotificationToast(recField === 'phone' ? '📱 Mobile number updated!' : '📧 Email address updated!');
+                            showNotificationToast('📧 Email address updated!');
                         }
                     } catch (e) {
                         return showErr('Network error saving change.');
@@ -3179,8 +3092,8 @@
             document.getElementById('lock-back-unlock')?.addEventListener('click', () => openLockOverlay('unlock'));
             let lastIdentifier = '';
             const sendOtpToEmail = async (isResend = false) => {
-                const identifier = isResend ? lastIdentifier : (document.getElementById('lock-rec-identifier')?.value || '').trim();
-                if (!identifier) return showErr('Enter your mobile number or email.');
+                const identifier = isResend ? lastIdentifier : (document.getElementById('lock-rec-identifier')?.value || '').trim().toLowerCase();
+                if (!identifier || !identifier.includes('@') || !identifier.includes('.')) return showErr('Enter your registered email address.');
                 if (!isBackendActive) {
                     return showErr('Cannot send Email OTP while offline. Please connect to internet/server.');
                 }
@@ -3204,20 +3117,13 @@
                     document.getElementById('lock-forgot-otp-step').style.display = 'block';
                     const sentMsgEl = document.getElementById('lock-otp-sent-msg');
                     if (sentMsgEl) {
-                        const dest = d.destinationMask || d.emailMask || '';
-                        if (d.channel === 'sms') {
-                            sentMsgEl.textContent = `✓ 6-digit SMS OTP sent to mobile ${dest} (valid ${d.expiresInMinutes || 10} min)`;
-                        } else if (d.smsFallback) {
-                            sentMsgEl.textContent = `✓ Mobile SMS not enabled on server — 6-digit OTP sent to email ${dest} instead (valid ${d.expiresInMinutes || 10} min)`;
-                        } else {
-                            sentMsgEl.textContent = `✓ 6-digit OTP sent to ${dest || 'your email'} (valid ${d.expiresInMinutes || 10} min)`;
-                        }
+                        sentMsgEl.textContent = `✓ 6-digit OTP sent to ${d.emailMask || d.destinationMask || 'your email'} (valid ${d.expiresInMinutes || 10} min)`;
                     }
                     setTimeout(() => document.getElementById('lock-otp-input')?.focus(), 40);
                 } catch (e) {
-                    return showErr('Network error sending OTP.');
+                    return showErr('Network error sending Email OTP.');
                 } finally {
-                    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Send OTP'; }
+                    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Send OTP to Email'; }
                     if (resendBtn) { resendBtn.disabled = false; resendBtn.textContent = '↻ Resend OTP'; }
                 }
             };
@@ -3429,7 +3335,7 @@
             btn.title = 'Lock this device (require password on next open)';
         } else {
             btn.textContent = '🔐 Password';
-            btn.title = 'Set App Password & Recovery Number/Email';
+            btn.title = 'Set App Password & Recovery Email';
         }
     }
 
@@ -3440,7 +3346,7 @@
         const act = document.getElementById('modal-security-actions');
         if (!st || !act) return;
         if (meta.hasPassword) {
-            const hint = [meta.phoneMask, meta.emailMask].filter(Boolean).join(' · ');
+            const hint = meta.emailMask || '';
             st.textContent = '✅ Password active (this device remembered)' + (hint ? ' — ' + hint : '');
             act.innerHTML = `
                 <button id="sec-change-btn" type="button" style="background:#fff;border:1.5px solid #1a3a8a;color:#1a3a8a;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">🔑 Change</button>
@@ -3448,7 +3354,7 @@
             document.getElementById('sec-change-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('change'); });
             document.getElementById('sec-lock-btn')?.addEventListener('click', lockThisDevice);
         } else {
-            st.textContent = '⚠️ No password set yet — add password, mobile & email';
+            st.textContent = '⚠️ No password set yet — add password & email';
             act.innerHTML = `<button id="sec-setup-btn" type="button" style="background:#3D7A5A;border:none;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">🔐 Set Password</button>`;
             document.getElementById('sec-setup-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('setup'); });
         }

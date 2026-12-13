@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=4.9"></script>
+    <script src="api.js?v=5.0"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -803,6 +803,8 @@
             font-weight: 600;
             padding: 4px 10px;
             border-radius: 20px;
+            border: none;
+            font-family: inherit;
             cursor: pointer;
             margin-top: 10px;
             text-align: center;
@@ -811,6 +813,32 @@
 
         .picker-btn:hover {
             opacity: 0.85;
+        }
+
+        .picker-btn:focus-visible,
+        .name-box:focus-visible,
+        .note-box:focus-visible,
+        .amount-box:focus-visible {
+            outline: 2px solid var(--ink-soft);
+            outline-offset: 2px;
+        }
+
+        .kp-item {
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 12px;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            margin-bottom: 6px;
+            background: var(--paper);
+        }
+
+        .kp-item:hover,
+        .kp-item.kp-active {
+            border-color: var(--ink-soft);
+            background: #FDF5E6;
         }
 
         .totals {
@@ -3005,10 +3033,44 @@
             }
         }
 
+        function getRojmelPanelContext(elOrRender) {
+            const isIncome = (typeof elOrRender === 'function')
+                ? (elOrRender === renderIncome)
+                : Boolean(elOrRender && elOrRender.closest && elOrRender.closest('#incomeRows'));
+            return {
+                isIncome,
+                wrap: $(isIncome ? 'incomeRows' : 'expenseRows'),
+                arr: isIncome ? dayData.income : dayData.expense,
+                afterRender: isIncome ? renderIncome : renderExpense,
+                addBtn: $(isIncome ? 'incomeAddBtn' : 'expenseAddBtn')?.querySelector('.picker-btn') || null
+            };
+        }
+
+        function openRojmelAmountById(ctx, itemId) {
+            if (!ctx || !ctx.wrap) return;
+            const targetItem = ctx.arr.find(e => e.id === itemId);
+            const amtBox = ctx.wrap.querySelector(`.amount-box[data-id="${CSS.escape(String(itemId))}"]`);
+            if (targetItem && amtBox) {
+                amtBox.scrollIntoView({ block: 'nearest' });
+                makeInlineEdit(targetItem, ctx.arr, ctx.afterRender)(amtBox);
+            }
+        }
+
+        function openRojmelNoteById(ctx, itemId) {
+            if (!ctx || !ctx.wrap) return;
+            const targetItem = ctx.arr.find(e => e.id === itemId);
+            const noteBox = ctx.wrap.querySelector(`.note-box[data-id="${CSS.escape(String(itemId))}"]`);
+            if (targetItem && noteBox) {
+                noteBox.scrollIntoView({ block: 'nearest' });
+                makeNoteInlineEdit(targetItem, noteBox, ctx.afterRender);
+            }
+        }
+
         /* ── INLINE EDIT FOR AMOUNT ── */
         function makeInlineEdit(item, arr, afterRender) {
             return (amtBoxDiv) => {
                 if (amtBoxDiv.querySelector('input')) return;
+                const ctx = getRojmelPanelContext(amtBoxDiv.closest ? amtBoxDiv : afterRender);
                 const orig = item.amount || 0;
                 amtBoxDiv.innerHTML = '';
                 const inp = document.createElement('input');
@@ -3039,9 +3101,37 @@
                     afterRender(); renderTotals(); await saveDay();
                 };
                 inp.addEventListener('blur', commit);
-                inp.addEventListener('keydown', e => {
-                    if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
-                    if (e.key === 'Escape') { clearTimeout(saveTimeout); item.amount = orig; afterRender(); renderTotals(); }
+                inp.addEventListener('keydown', async e => {
+                    if (e.key === 'Tab') {
+                        e.preventDefault();
+                        const goBack = e.shiftKey;
+                        const curIdx = ctx.arr.findIndex(x => x.id === item.id);
+                        await commit();
+                        if (goBack) {
+                            const prevNote = ctx.wrap?.querySelector(`.note-box[data-id="${CSS.escape(String(item.id))}"]`);
+                            if (prevNote) prevNote.focus();
+                        } else if (curIdx >= 0 && curIdx + 1 < ctx.arr.length) {
+                            const nextId = ctx.arr[curIdx + 1].id;
+                            const nextBox = ctx.wrap?.querySelector(`.name-box[data-id="${CSS.escape(String(nextId))}"]`);
+                            if (nextBox) { nextBox.scrollIntoView({ block: 'nearest' }); nextBox.focus(); }
+                        } else {
+                            const freshCtx = getRojmelPanelContext(afterRender);
+                            if (freshCtx.addBtn) freshCtx.addBtn.focus();
+                        }
+                    } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        await commit();
+                        const freshCtx = getRojmelPanelContext(afterRender);
+                        if (freshCtx.addBtn) freshCtx.addBtn.focus();
+                    } else if (e.key === 'Escape') {
+                        clearTimeout(saveTimeout);
+                        isCommitted = true;
+                        item.amount = orig;
+                        afterRender();
+                        renderTotals();
+                        const selfBox = ctx.wrap?.querySelector(`.amount-box[data-id="${CSS.escape(String(item.id))}"]`);
+                        if (selfBox) selfBox.focus();
+                    }
                 });
             };
         }
@@ -3049,6 +3139,7 @@
         /* ── INLINE EDIT FOR NOTE ── */
         function makeNoteInlineEdit(item, noteBoxDiv, afterRender) {
             if (noteBoxDiv.querySelector('input')) return;
+            const ctx = getRojmelPanelContext(noteBoxDiv.closest ? noteBoxDiv : afterRender);
             const orig = item.note || '';
             noteBoxDiv.innerHTML = '';
             const inp = document.createElement('input');
@@ -3085,9 +3176,29 @@
                 afterRender(); renderTotals(); await saveDay();
             };
             inp.addEventListener('blur', commit);
-            inp.addEventListener('keydown', e => {
-                if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
-                if (e.key === 'Escape') { clearTimeout(saveTimeout); item.note = orig; afterRender(); }
+            inp.addEventListener('keydown', async e => {
+                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+                    e.preventDefault();
+                    clearTimeout(saveTimeout);
+                    isCommitted = true;
+                    item.note = inp.value.trim();
+                    afterRender();
+                    renderTotals();
+                    openRojmelAmountById(getRojmelPanelContext(afterRender), item.id);
+                    await saveDay();
+                } else if (e.key === 'Tab' && e.shiftKey) {
+                    e.preventDefault();
+                    await commit();
+                    const prevName = ctx.wrap?.querySelector(`.name-box[data-id="${CSS.escape(String(item.id))}"]`);
+                    if (prevName) prevName.focus();
+                } else if (e.key === 'Escape') {
+                    clearTimeout(saveTimeout);
+                    isCommitted = true;
+                    item.note = orig;
+                    afterRender();
+                    const selfBox = ctx.wrap?.querySelector(`.note-box[data-id="${CSS.escape(String(item.id))}"]`);
+                    if (selfBox) selfBox.focus();
+                }
             });
         }
 
@@ -3131,171 +3242,106 @@
                 }
             };
             inp.addEventListener('blur', commit);
-            inp.addEventListener('keydown', e => {
-                if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
-                if (e.key === 'Escape') { isCommitted = true; item.name = orig; afterRender(); }
+            inp.addEventListener('keydown', async e => {
+                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+                    e.preventDefault();
+                    await commit();
+                    openRojmelNoteById(getRojmelPanelContext(afterRender), item.id);
+                }
+                if (e.key === 'Escape') {
+                    isCommitted = true;
+                    item.name = orig;
+                    afterRender();
+                    getRojmelPanelContext(afterRender).wrap?.querySelector(`.name-box[data-id="${CSS.escape(String(item.id))}"]`)?.focus();
+                }
             });
+        }
+
+        function renderRojmelRows(w, arr, afterRender, pickerType, addSlotId, delSource, delFromLabel, carryHtml = '') {
+            w.innerHTML = carryHtml;
+            arr.forEach(e => {
+                let subCat = '';
+                const found = masterEntries.find(m => m.name && m.name.toLowerCase() === (e.name || '').toLowerCase());
+                if (found && found.master) subCat = found.master;
+                else if (e.master) subCat = e.master;
+                const row = document.createElement('div'); row.className = 'row';
+                row.innerHTML = `
+                    <div class="who">
+                        <div class="name name-box" data-id="${e.id}" tabindex="0" title="Click or press Enter to edit name" style="cursor:pointer;">
+                            ${escHtml(e.name)}
+                            ${subCat ? `<span class="subcat-tag">${escHtml(subCat)}</span>` : ''}
+                        </div>
+                        <div class="note-box" data-id="${e.id}" tabindex="0" title="Click or press Enter to edit note">
+                            ${e.note ? escHtml(e.note) : '<span style="opacity:0.6;font-style:italic;">+ note</span>'}
+                        </div>
+                    </div>
+                    <div class="amount-box" data-id="${e.id}" tabindex="0" title="Click or press Enter to edit amount">
+                        ${rupee(e.amount)}
+                    </div>
+                    <button class="del" data-id="${e.id}" tabindex="-1" aria-label="Delete">✕</button>`;
+                w.appendChild(row);
+            });
+            const activateOnKeyOrClick = (selector, handler) => {
+                w.querySelectorAll(selector).forEach(box => {
+                    const trigger = (ev) => {
+                        if (selector === '.name-box' && ev.target && ev.target.classList && ev.target.classList.contains('subcat-tag')) return;
+                        if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        const item = arr.find(e => e.id === box.dataset.id);
+                        if (item) handler(item, box);
+                    };
+                    box.addEventListener('click', trigger);
+                    box.addEventListener('keydown', trigger);
+                });
+            };
+            activateOnKeyOrClick('.name-box', (item, box) => makeNameInlineEdit(item, box, afterRender));
+            activateOnKeyOrClick('.note-box', (item, box) => makeNoteInlineEdit(item, box, afterRender));
+            activateOnKeyOrClick('.amount-box', (item, box) => makeInlineEdit(item, arr, afterRender)(box));
+
+            w.querySelectorAll('.del').forEach(btn => btn.addEventListener('click', async () => {
+                const id = btn.dataset.id;
+                const item = arr.find(e => e.id === id);
+                if (item && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
+                    await AppAPI.recordDeleted({
+                        source: delSource,
+                        title: item.name || (pickerType === 'income' ? 'Income Entry' : 'Expense Entry'),
+                        amount: item.amount,
+                        amountType: pickerType === 'income' ? 'inc' : 'exp',
+                        entryDate: toKey(currentDate),
+                        fromLabel: delFromLabel,
+                        category: item.category || '',
+                        subCategory: item.master || '',
+                        note: item.note || '',
+                        payload: { item, type: pickerType, dateKey: toKey(currentDate) }
+                    });
+                } else if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
+                    await AppAPI.trackDeletedId(id);
+                }
+                if (pickerType === 'income') dayData.income = dayData.income.filter(e => e.id !== id);
+                else dayData.expense = dayData.expense.filter(e => e.id !== id);
+                afterRender(); renderTotals(); await saveDay();
+            }));
+            const addSlot = $(addSlotId);
+            if (addSlot) {
+                addSlot.innerHTML = '<button type="button" class="picker-btn">➕ Add Entry</button>';
+                addSlot.querySelector('.picker-btn').addEventListener('click', () => openKhataPicker(pickerType));
+            }
         }
 
         /* ── INCOME RENDER ── */
         function renderIncome() {
-            const w = $('incomeRows'); w.innerHTML = '';
+            let carryHtml = '';
             if (prevNetCarry) {
                 const isNeg = prevNetCarry.amount < 0;
-                const row = document.createElement('div');
-                row.className = 'row carry-row' + (isNeg ? ' carry-neg' : '');
-                row.innerHTML = `<div class="who"><div class="name">Balance <small style="font-size:11px;font-weight:600;color:var(--carry);background:var(--carry-bg);padding:1px 7px;border-radius:10px;">📅 ${escHtml(prevNetCarry.fromDate)}</small></div></div><div class="amount-box">${(isNeg ? '−' : '') + rupee(prevNetCarry.amount)}</div>`;
-                w.appendChild(row);
+                carryHtml = `<div class="row carry-row${isNeg ? ' carry-neg' : ''}"><div class="who"><div class="name">Balance <small style="font-size:11px;font-weight:600;color:var(--carry);background:var(--carry-bg);padding:1px 7px;border-radius:10px;">📅 ${escHtml(prevNetCarry.fromDate)}</small></div></div><div class="amount-box">${(isNeg ? '−' : '') + rupee(prevNetCarry.amount)}</div></div>`;
             }
-            dayData.income.forEach(e => {
-                let subCat = '';
-                const found = masterEntries.find(m => m.name && m.name.toLowerCase() === (e.name || '').toLowerCase());
-                if (found && found.master) subCat = found.master;
-                else if (e.master) subCat = e.master;
-                const row = document.createElement('div'); row.className = 'row';
-                row.innerHTML = `
-                    <div class="who">
-                        <div class="name name-box" data-id="${e.id}" title="Click to edit name" style="cursor:pointer;">
-                            ${escHtml(e.name)}
-                            ${subCat ? `<span class="subcat-tag">${escHtml(subCat)}</span>` : ''}
-                        </div>
-                        <div class="note-box" data-id="${e.id}" title="Click to edit note">
-                            ${e.note ? escHtml(e.note) : '<span style="opacity:0.6;font-style:italic;">+ note</span>'}
-                        </div>
-                    </div>
-                    <div class="amount-box" data-id="${e.id}" title="Click to edit amount">
-                        ${rupee(e.amount)}
-                    </div>
-                    <button class="del" data-id="${e.id}" aria-label="Delete">✕</button>`;
-                w.appendChild(row);
-            });
-            w.querySelectorAll('.name-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    if (ev.target.classList.contains('subcat-tag')) return;
-                    ev.stopPropagation();
-                    const item = dayData.income.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeNameInlineEdit(item, box, renderIncome);
-                });
-            });
-            w.querySelectorAll('.note-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    ev.stopPropagation();
-                    const item = dayData.income.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeNoteInlineEdit(item, box, renderIncome);
-                });
-            });
-            w.querySelectorAll('.amount-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    ev.stopPropagation();
-                    const item = dayData.income.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeInlineEdit(item, dayData.income, renderIncome)(box);
-                });
-            });
-            w.querySelectorAll('.del').forEach(btn => btn.addEventListener('click', async () => {
-                const id = btn.dataset.id;
-                const item = dayData.income.find(e => e.id === id);
-                if (item && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
-                    await AppAPI.recordDeleted({
-                        source: 'rojmel_income',
-                        title: item.name || 'Income Entry',
-                        amount: item.amount,
-                        amountType: 'inc',
-                        entryDate: toKey(currentDate),
-                        fromLabel: 'Rojmel · Aavak',
-                        category: item.category || '',
-                        subCategory: item.master || '',
-                        note: item.note || '',
-                        payload: { item, type: 'income', dateKey: toKey(currentDate) }
-                    });
-                } else if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
-                    await AppAPI.trackDeletedId(id);
-                }
-                dayData.income = dayData.income.filter(e => e.id !== id);
-                renderIncome(); renderTotals(); await saveDay();
-            }));
-            // Add Entry button lives OUTSIDE the scrollable rows
-            const addSlot = $('incomeAddBtn');
-            if (addSlot) {
-                addSlot.innerHTML = '<span class="picker-btn">➕ Add Entry</span>';
-                addSlot.querySelector('.picker-btn').addEventListener('click', () => openKhataPicker('income'));
-            }
+            renderRojmelRows($('incomeRows'), dayData.income, renderIncome, 'income', 'incomeAddBtn', 'rojmel_income', 'Rojmel · Aavak', carryHtml);
         }
 
         /* ── EXPENSE RENDER ── */
         function renderExpense() {
-            const w = $('expenseRows'); w.innerHTML = '';
-            dayData.expense.forEach(e => {
-                let subCat = '';
-                const found = masterEntries.find(m => m.name && m.name.toLowerCase() === (e.name || '').toLowerCase());
-                if (found && found.master) subCat = found.master;
-                else if (e.master) subCat = e.master;
-                const row = document.createElement('div'); row.className = 'row';
-                row.innerHTML = `
-                    <div class="who">
-                        <div class="name name-box" data-id="${e.id}" title="Click to edit name" style="cursor:pointer;">
-                            ${escHtml(e.name)}
-                            ${subCat ? `<span class="subcat-tag">${escHtml(subCat)}</span>` : ''}
-                        </div>
-                        <div class="note-box" data-id="${e.id}" title="Click to edit note">
-                            ${e.note ? escHtml(e.note) : '<span style="opacity:0.6;font-style:italic;">+ note</span>'}
-                        </div>
-                    </div>
-                    <div class="amount-box" data-id="${e.id}" title="Click to edit amount">
-                        ${rupee(e.amount)}
-                    </div>
-                    <button class="del" data-id="${e.id}" aria-label="Delete">✕</button>`;
-                w.appendChild(row);
-            });
-            w.querySelectorAll('.name-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    if (ev.target.classList.contains('subcat-tag')) return;
-                    ev.stopPropagation();
-                    const item = dayData.expense.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeNameInlineEdit(item, box, renderExpense);
-                });
-            });
-            w.querySelectorAll('.note-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    ev.stopPropagation();
-                    const item = dayData.expense.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeNoteInlineEdit(item, box, renderExpense);
-                });
-            });
-            w.querySelectorAll('.amount-box').forEach(box => {
-                box.addEventListener('click', (ev) => {
-                    ev.stopPropagation();
-                    const item = dayData.expense.find(e => e.id === box.dataset.id); if (!item) return;
-                    makeInlineEdit(item, dayData.expense, renderExpense)(box);
-                });
-            });
-            w.querySelectorAll('.del').forEach(btn => btn.addEventListener('click', async () => {
-                const id = btn.dataset.id;
-                const item = dayData.expense.find(e => e.id === id);
-                if (item && window.AppAPI && typeof AppAPI.recordDeleted === 'function') {
-                    await AppAPI.recordDeleted({
-                        source: 'rojmel_expense',
-                        title: item.name || 'Expense Entry',
-                        amount: item.amount,
-                        amountType: 'exp',
-                        entryDate: toKey(currentDate),
-                        fromLabel: 'Rojmel · Javak',
-                        category: item.category || '',
-                        subCategory: item.master || '',
-                        note: item.note || '',
-                        payload: { item, type: 'expense', dateKey: toKey(currentDate) }
-                    });
-                } else if (window.AppAPI && typeof AppAPI.trackDeletedId === 'function') {
-                    await AppAPI.trackDeletedId(id);
-                }
-                dayData.expense = dayData.expense.filter(e => e.id !== id);
-                renderExpense(); renderTotals(); await saveDay();
-            }));
-            // Add Entry button lives OUTSIDE the scrollable rows
-            const addSlot = $('expenseAddBtn');
-            if (addSlot) {
-                addSlot.innerHTML = '<span class="picker-btn">➕ Add Entry</span>';
-                addSlot.querySelector('.picker-btn').addEventListener('click', () => openKhataPicker('expense'));
-            }
+            renderRojmelRows($('expenseRows'), dayData.expense, renderExpense, 'expense', 'expenseAddBtn', 'rojmel_expense', 'Rojmel · Javak');
         }
 
         /* ─ ENTRY TYPE is always aavak (income) — toggle buttons removed ─ */
@@ -4838,15 +4884,61 @@
 
         /* ── KHATA PICKER ── */
         let kpAllEntries = [];
+        let kpFilteredEntries = [];
+        let kpActiveIdx = 0;
         let kpCurrentType = 'income';
+
+        function filterKpEntries(q) {
+            if (!q) return kpAllEntries;
+            return kpAllEntries.filter(item =>
+                (item.name && item.name.toLowerCase().includes(q)) ||
+                (item.category && item.category.toLowerCase().includes(q)) ||
+                (item.master && item.master.toLowerCase().includes(q)) ||
+                (item.note && item.note.toLowerCase().includes(q))
+            );
+        }
+
+        async function selectKpEntry(item) {
+            if (!item) return;
+            const target = kpCurrentType;
+            const curYearId = (activeYearRecord && activeYearRecord.id) ? String(activeYearRecord.id) : (activeAccountingYear || '');
+            const newEntry = { id: uid(), name: item.name, amount: 0, category: item.category || '', master: item.master || '', fixedLabel: item.fixedLabel || '', note: '', yearId: curYearId };
+            const isIncome = target === 'income';
+            if (isIncome) {
+                dayData.income.push(newEntry);
+                setStatus(`Added "${item.name}" to today's Aavak.`, false);
+                renderIncome();
+            } else {
+                dayData.expense.push(newEntry);
+                setStatus(`Added "${item.name}" to today's Kharch.`, false);
+                renderExpense();
+            }
+            $('kpOverlay').classList.remove('open');
+            renderTotals();
+            openRojmelNoteById(getRojmelPanelContext(isIncome ? renderIncome : renderExpense), newEntry.id);
+            await saveDay();
+        }
+
+        function updateKpActiveHighlight() {
+            const items = $('kpList').querySelectorAll('.kp-item');
+            items.forEach((el, idx) => {
+                if (idx === kpActiveIdx) {
+                    el.classList.add('kp-active');
+                    el.scrollIntoView({ block: 'nearest' });
+                } else {
+                    el.classList.remove('kp-active');
+                }
+            });
+        }
 
         async function openKhataPicker(pickerType) {
             kpCurrentType = pickerType;
             $('kpOverlay').classList.add('open');
             $('kpSearchInput').value = '';
+            setTimeout(() => $('kpSearchInput')?.focus(), 20);
             const panelLabels = { income: "Aavak", expense: "Kharch" };
             $('kpTitle').textContent = 'Add Entry';
-            $('kpSub').textContent = `Tap any entry below to add it to today’s ${panelLabels[pickerType] || 'list'}`;
+            $('kpSub').textContent = `Tap or type & press Enter to add to today’s ${panelLabels[pickerType] || 'list'}`;
             const list = $('kpList');
             list.innerHTML = '<div style="text-align:center;color:var(--ink-faint);padding:20px">Loading…</div>';
             let allEntries = [];
@@ -4896,7 +4988,9 @@
 
             if (!allEntries.length) {
                 list.innerHTML = `<div style="text-align:center;color:var(--ink-faint);padding:20px;font-style:italic">No entries found. Add entries first via the Master button.</div>`;
-                kpAllEntries = []; return;
+                kpAllEntries = []; kpFilteredEntries = [];
+                $('kpSearchInput')?.focus();
+                return;
             }
 
             // Deduplicate by name — each name appears EXACTLY ONCE
@@ -4922,59 +5016,57 @@
                 }
             });
             kpAllEntries = Array.from(seen.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-            renderKpList(kpAllEntries);
+            const typedQ = ($('kpSearchInput')?.value || '').trim().toLowerCase();
+            renderKpList(filterKpEntries(typedQ));
+            $('kpSearchInput')?.focus();
         }
 
         function renderKpList(entries) {
             const list = $('kpList'); list.innerHTML = '';
-            if (!entries.length) {
+            kpFilteredEntries = entries || [];
+            kpActiveIdx = 0;
+            if (!kpFilteredEntries.length) {
                 list.innerHTML = '<div style="text-align:center;color:var(--ink-faint);padding:20px;font-style:italic">No matching entries found.</div>';
                 return;
             }
-            entries.forEach(item => {
-                const isInc = item._type === 'income';
+            kpFilteredEntries.forEach((item, idx) => {
                 const div = document.createElement('div');
-                div.style.cssText = 'cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--paper);';
-                let colorStyle = isInc ? 'color:var(--moss)' : 'color:var(--rust)';
-                let bgColor = isInc ? 'var(--moss-bg)' : 'var(--rust-bg)';
-                let typeLabel = isInc ? 'Aavak' : 'Kharch';
+                div.className = 'kp-item' + (idx === kpActiveIdx ? ' kp-active' : '');
                 div.innerHTML = `
                     <div style="font-size:14px;font-weight:600;color:var(--ink)">${escHtml(item.name || '')}</div>
                     <div style="font-size:20px;color:var(--ink-soft)">+</div>`;
-                div.addEventListener('mouseenter', () => div.style.borderColor = 'var(--ink-soft)');
-                div.addEventListener('mouseleave', () => div.style.borderColor = 'var(--line)');
-                div.addEventListener('click', async () => {
-                    const target = kpCurrentType;
-                    const curYearId = (activeYearRecord && activeYearRecord.id) ? String(activeYearRecord.id) : (activeAccountingYear || '');
-                    const newEntry = { id: uid(), name: item.name, amount: 0, category: item.category || '', master: item.master || '', fixedLabel: item.fixedLabel || '', note: '', yearId: curYearId };
-                    if (target === 'income') {
-                        // Always add a new row — same name can be added multiple times
-                        dayData.income.push(newEntry);
-                        setStatus(`Added "${item.name}" to today's Aavak.`, false);
-                        renderIncome();
-                    } else if (target === 'expense') {
-                        // Always add a new row — same name can be added multiple times
-                        dayData.expense.push(newEntry);
-                        setStatus(`Added "${item.name}" to today's Kharch.`, false);
-                        renderExpense();
-                    }
-                    $('kpOverlay').classList.remove('open');
-                    renderTotals(); await saveDay();
-                });
+                div.addEventListener('mouseenter', () => { kpActiveIdx = idx; updateKpActiveHighlight(); });
+                div.addEventListener('click', () => selectKpEntry(item));
                 list.appendChild(div);
             });
         }
 
         $('kpSearchInput').addEventListener('input', () => {
             const q = $('kpSearchInput').value.trim().toLowerCase();
-            if (!q) { renderKpList(kpAllEntries); return; }
-            const filtered = kpAllEntries.filter(item =>
-                (item.name && item.name.toLowerCase().includes(q)) ||
-                (item.category && item.category.toLowerCase().includes(q)) ||
-                (item.master && item.master.toLowerCase().includes(q)) ||
-                (item.note && item.note.toLowerCase().includes(q))
-            );
-            renderKpList(filtered);
+            renderKpList(filterKpEntries(q));
+        });
+        $('kpSearchInput').addEventListener('keydown', e => {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (kpFilteredEntries.length) {
+                    kpActiveIdx = Math.min(kpFilteredEntries.length - 1, kpActiveIdx + 1);
+                    updateKpActiveHighlight();
+                }
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (kpFilteredEntries.length) {
+                    kpActiveIdx = Math.max(0, kpActiveIdx - 1);
+                    updateKpActiveHighlight();
+                }
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const picked = kpFilteredEntries[kpActiveIdx] || kpFilteredEntries[0];
+                if (picked) selectKpEntry(picked);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                $('kpOverlay').classList.remove('open');
+                getRojmelPanelContext(kpCurrentType === 'income' ? renderIncome : renderExpense).addBtn?.focus();
+            }
         });
         $('kpClose').addEventListener('click', () => $('kpOverlay').classList.remove('open'));
         $('kpOverlay').addEventListener('click', e => { if (e.target === $('kpOverlay')) $('kpOverlay').classList.remove('open'); });
