@@ -205,27 +205,58 @@
             flex-wrap: wrap;
         }
 
-        .page-pill {
-            padding: 5px 12px;
+        .page-pill-wrap {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 10px 3px 8px;
             border-radius: 8px;
             border: 1.5px solid var(--line);
             background: var(--bg);
-            color: var(--ink-soft);
-            font-size: 12px;
-            font-weight: 700;
-            cursor: pointer;
             transition: all 0.15s;
         }
 
-        .page-pill:hover {
+        .page-pill-wrap:hover {
             background: var(--paper);
             border-color: var(--ink-faint);
         }
 
-        .page-pill.active {
+        .page-pill-wrap.print-selected {
+            border-color: var(--moss);
+            background: var(--moss-bg);
+        }
+
+        .page-pill-wrap.active {
             background: var(--gold);
-            color: #fff;
             border-color: var(--gold);
+        }
+
+        .page-pill-wrap.active.print-selected {
+            box-shadow: 0 0 0 2px var(--moss);
+        }
+
+        .slip-print-chk {
+            width: 15px;
+            height: 15px;
+            accent-color: var(--moss);
+            cursor: pointer;
+            margin: 0;
+        }
+
+        .page-pill {
+            padding: 2px 2px;
+            border-radius: 6px;
+            border: none;
+            background: transparent;
+            color: var(--ink-soft);
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .page-pill-wrap.active .page-pill {
+            color: #fff;
         }
 
         .page-nav-btn {
@@ -996,8 +1027,10 @@
         <section id="viewOpSlips" style="display:none;">
             <div class="section-hdr">
                 <h2 class="section-title">📄 OPRATER PAGAR SLIP (1–36)</h2>
-                <button class="btn-action btn-print no-print" onclick="printCurrentOpSlips()">🖨️ Print Slips (6
-                    Slips)</button>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;" class="no-print">
+                    <button class="btn-filter-clear" id="opSelectAllPrintBtn" type="button" onclick="toggleSelectAllPrintPages('op')">☑ Select All</button>
+                    <button class="btn-action btn-print no-print" id="opPrintBtn" onclick="printCurrentOpSlips()">🖨️ Print Slips (6 Slips)</button>
+                </div>
             </div>
             <div class="filter-bar no-print"
                 style="background:var(--paper-card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -1159,8 +1192,10 @@
         <section id="viewFixSlips" style="display:none;">
             <div class="section-hdr">
                 <h2 class="section-title">📄 FIX PAGAR SLIP (1–36)</h2>
-                <button class="btn-action btn-print no-print" onclick="printCurrentFixSlips()">🖨️ Print Slips (6
-                    Slips)</button>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;" class="no-print">
+                    <button class="btn-filter-clear" id="fixSelectAllPrintBtn" type="button" onclick="toggleSelectAllPrintPages('fix')">☑ Select All</button>
+                    <button class="btn-action btn-print no-print" id="fixPrintBtn" onclick="printCurrentFixSlips()">🖨️ Print Slips (6 Slips)</button>
+                </div>
             </div>
             <div class="filter-bar no-print"
                 style="background:var(--paper-card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -2674,26 +2709,89 @@
             return card;
         }
 
+        const opSelectedPrintPages = new Set();
+        const fixSelectedPrintPages = new Set();
+
+        function renderSlipPagination(kind) {
+            const isOp = kind === 'op';
+            const dataArr = isOp ? opSlipsData : fixSlipsData;
+            const curPage = isOp ? opCurrentPage : fixCurrentPage;
+            const selectedSet = isOp ? opSelectedPrintPages : fixSelectedPrintPages;
+            const pills = document.getElementById(isOp ? 'opPagePills' : 'fixPagePills');
+            const pageInfo = document.getElementById(isOp ? 'opPageInfo' : 'fixPageInfo');
+            const prevBtn = document.getElementById(isOp ? 'opPrevPageBtn' : 'fixPrevPageBtn');
+            const nextBtn = document.getElementById(isOp ? 'opNextPageBtn' : 'fixNextPageBtn');
+            const printBtn = document.getElementById(isOp ? 'opPrintBtn' : 'fixPrintBtn');
+            const selAllBtn = document.getElementById(isOp ? 'opSelectAllPrintBtn' : 'fixSelectAllPrintBtn');
+            const totalPages = Math.ceil(dataArr.length / SLIPS_PER_PAGE);
+            const startIndex = (curPage - 1) * SLIPS_PER_PAGE;
+
+            pills.innerHTML = '';
+            let selectedSlipCount = 0;
+            for (let p = 1; p <= totalPages; p++) {
+                const rangeStart = (p - 1) * SLIPS_PER_PAGE + 1;
+                const rangeEnd = Math.min(p * SLIPS_PER_PAGE, dataArr.length);
+                const isChecked = selectedSet.has(p);
+                if (isChecked) selectedSlipCount += (rangeEnd - rangeStart + 1);
+
+                const wrap = document.createElement('div');
+                wrap.className = `page-pill-wrap${p === curPage ? ' active' : ''}${isChecked ? ' print-selected' : ''}`;
+
+                const chk = document.createElement('input');
+                chk.type = 'checkbox';
+                chk.className = 'slip-print-chk';
+                chk.checked = isChecked;
+                chk.title = `Select Slips ${rangeStart}–${rangeEnd} for printing`;
+                chk.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    if (chk.checked) selectedSet.add(p);
+                    else selectedSet.delete(p);
+                    renderSlipPagination(kind);
+                });
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'page-pill';
+                btn.textContent = `Slips ${rangeStart}–${rangeEnd}`;
+                btn.onclick = () => (isOp ? setOpPage(p) : setFixPage(p));
+
+                wrap.appendChild(chk);
+                wrap.appendChild(btn);
+                pills.appendChild(wrap);
+            }
+
+            if (selectedSlipCount > 0) {
+                pageInfo.textContent = `Page ${curPage} of ${totalPages} · Selected: ${selectedSlipCount} Slips`;
+                if (printBtn) printBtn.textContent = `🖨️ Print Selected (${selectedSlipCount} Slips)`;
+                if (selAllBtn) selAllBtn.textContent = selectedSet.size >= totalPages ? '✕ Clear Selected' : '☑ Select All';
+            } else {
+                const curCount = Math.min(SLIPS_PER_PAGE, Math.max(0, dataArr.length - startIndex));
+                pageInfo.textContent = `Page ${curPage} of ${totalPages} (Slips ${startIndex + 1}–${Math.min(startIndex + SLIPS_PER_PAGE, dataArr.length)})`;
+                if (printBtn) printBtn.textContent = `🖨️ Print Slips (${curCount} Slips)`;
+                if (selAllBtn) selAllBtn.textContent = '☑ Select All';
+            }
+            prevBtn.disabled = (curPage === 1);
+            nextBtn.disabled = (curPage === totalPages);
+        }
+
+        function toggleSelectAllPrintPages(kind) {
+            const isOp = kind === 'op';
+            const dataArr = isOp ? opSlipsData : fixSlipsData;
+            const selectedSet = isOp ? opSelectedPrintPages : fixSelectedPrintPages;
+            const totalPages = Math.ceil(dataArr.length / SLIPS_PER_PAGE);
+            if (selectedSet.size >= totalPages) selectedSet.clear();
+            else {
+                for (let p = 1; p <= totalPages; p++) selectedSet.add(p);
+            }
+            renderSlipPagination(kind);
+        }
+
         function renderOpSlips() {
             const grid = document.getElementById('opSlipsGrid');
             grid.innerHTML = '';
-            const totalPages = Math.ceil(opSlipsData.length / SLIPS_PER_PAGE);
+            renderSlipPagination('op');
             const startIndex = (opCurrentPage - 1) * SLIPS_PER_PAGE;
             const pageSlips = opSlipsData.slice(startIndex, startIndex + SLIPS_PER_PAGE);
-
-            const pills = document.getElementById('opPagePills');
-            pills.innerHTML = '';
-            for (let p = 1; p <= totalPages; p++) {
-                const btn = document.createElement('button');
-                btn.className = `page-pill ${p === opCurrentPage ? 'active' : ''}`;
-                btn.textContent = `Slips ${(p - 1) * 6 + 1}–${Math.min(p * 6, opSlipsData.length)}`;
-                btn.onclick = () => setOpPage(p);
-                pills.appendChild(btn);
-            }
-            document.getElementById('opPageInfo').textContent = `Page ${opCurrentPage} of ${totalPages} (Slips ${startIndex + 1}–${Math.min(startIndex + SLIPS_PER_PAGE, opSlipsData.length)})`;
-            document.getElementById('opPrevPageBtn').disabled = (opCurrentPage === 1);
-            document.getElementById('opNextPageBtn').disabled = (opCurrentPage === totalPages);
-
             pageSlips.forEach(slip => {
                 const sIdx = slip.slipNo - 1;
                 grid.appendChild(createOpSlipCard(slip, sIdx));
@@ -2835,23 +2933,9 @@
         function renderFixSlips() {
             const grid = document.getElementById('fixSlipsGrid');
             grid.innerHTML = '';
-            const totalPages = Math.ceil(fixSlipsData.length / SLIPS_PER_PAGE);
+            renderSlipPagination('fix');
             const startIndex = (fixCurrentPage - 1) * SLIPS_PER_PAGE;
             const pageSlips = fixSlipsData.slice(startIndex, startIndex + SLIPS_PER_PAGE);
-
-            const pills = document.getElementById('fixPagePills');
-            pills.innerHTML = '';
-            for (let p = 1; p <= totalPages; p++) {
-                const btn = document.createElement('button');
-                btn.className = `page-pill ${p === fixCurrentPage ? 'active' : ''}`;
-                btn.textContent = `Slips ${(p - 1) * 6 + 1}–${Math.min(p * 6, fixSlipsData.length)}`;
-                btn.onclick = () => setFixPage(p);
-                pills.appendChild(btn);
-            }
-            document.getElementById('fixPageInfo').textContent = `Page ${fixCurrentPage} of ${totalPages} (Slips ${startIndex + 1}–${Math.min(startIndex + SLIPS_PER_PAGE, fixSlipsData.length)})`;
-            document.getElementById('fixPrevPageBtn').disabled = (fixCurrentPage === 1);
-            document.getElementById('fixNextPageBtn').disabled = (fixCurrentPage === totalPages);
-
             pageSlips.forEach(slip => {
                 const sIdx = slip.slipNo - 1;
                 grid.appendChild(createFixSlipCard(slip, sIdx));
@@ -3350,10 +3434,56 @@
             renderFixTotalTable();
         }
 
-        // ── PRINT ALL & CURRENT SLIPS ──
+        // ── PRINT ALL, MULTI-RANGE & CURRENT SLIPS ──
+        let _multiPrintRestoreKind = '';
+
+        function renderSelectedSlipsIntoGrid(kind) {
+            const isOp = kind === 'op';
+            const dataArr = isOp ? opSlipsData : fixSlipsData;
+            const curPage = isOp ? opCurrentPage : fixCurrentPage;
+            const selectedSet = isOp ? opSelectedPrintPages : fixSelectedPrintPages;
+            const createFn = isOp ? createOpSlipCard : createFixSlipCard;
+            const grid = document.getElementById(isOp ? 'opSlipsGrid' : 'fixSlipsGrid');
+            if (!grid) return;
+
+            const pages = selectedSet.size > 0
+                ? Array.from(selectedSet).sort((a, b) => a - b)
+                : [curPage];
+
+            grid.innerHTML = '';
+            pages.forEach(p => {
+                const startIndex = (p - 1) * SLIPS_PER_PAGE;
+                const chunk = dataArr.slice(startIndex, startIndex + SLIPS_PER_PAGE);
+                chunk.forEach(slip => {
+                    grid.appendChild(createFn(slip, slip.slipNo - 1));
+                });
+            });
+            _multiPrintRestoreKind = pages.length > 1 || (pages.length === 1 && pages[0] !== curPage) ? kind : '';
+        }
+
+        function restoreAfterMultiSlipPrint() {
+            const k = _multiPrintRestoreKind;
+            _multiPrintRestoreKind = '';
+            if (k === 'op') renderOpSlips();
+            else if (k === 'fix') renderFixSlips();
+        }
+
+        window.addEventListener('beforeprint', () => {
+            if (_multiPrintRestoreKind) return;
+            const opSec = document.getElementById('viewOpSlips');
+            const fixSec = document.getElementById('viewFixSlips');
+            if (opSec && opSec.style.display !== 'none' && opSelectedPrintPages.size > 0) {
+                renderSelectedSlipsIntoGrid('op');
+            } else if (fixSec && fixSec.style.display !== 'none' && fixSelectedPrintPages.size > 0) {
+                renderSelectedSlipsIntoGrid('fix');
+            }
+        });
+        window.addEventListener('afterprint', restoreAfterMultiSlipPrint);
+
         function printCurrentOpSlips() {
-            renderOpSlips();
+            renderSelectedSlipsIntoGrid('op');
             window.print();
+            setTimeout(restoreAfterMultiSlipPrint, 800);
         }
 
         function printAllOpSlips() {
@@ -3367,8 +3497,9 @@
         }
 
         function printCurrentFixSlips() {
-            renderFixSlips();
+            renderSelectedSlipsIntoGrid('fix');
             window.print();
+            setTimeout(restoreAfterMultiSlipPrint, 800);
         }
 
         function printAllFixSlips() {
