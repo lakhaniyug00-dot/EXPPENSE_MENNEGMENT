@@ -3284,6 +3284,7 @@
             const activateOnKeyOrClick = (selector, handler) => {
                 w.querySelectorAll(selector).forEach(box => {
                     const trigger = (ev) => {
+                        if (box.querySelector('input') || (ev.target && ev.target.closest('input, textarea, select'))) return;
                         if (selector === '.name-box' && ev.target && ev.target.classList && ev.target.classList.contains('subcat-tag')) return;
                         if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
                         ev.preventDefault();
