@@ -314,7 +314,38 @@
         }
 
         .detail-hdr {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
             margin-bottom: 12px;
+        }
+
+        .detail-print-btn {
+            background: var(--moss);
+            color: #fff;
+            border: none;
+            border-radius: 10px;
+            padding: 8px 16px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            font-family: 'Inter', sans-serif;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .detail-print-btn:hover {
+            opacity: 0.9;
+        }
+
+        .detail-print-range {
+            display: none;
+            font-size: 12px;
+            color: var(--ink-soft);
+            margin-bottom: 10px;
+            font-weight: 600;
         }
 
         .detail-title-row {
@@ -1060,6 +1091,55 @@
             body.printing-report .rep-date-filter {
                 display: none !important;
             }
+
+            body.printing-detail > *:not(#detailView) {
+                display: none !important;
+            }
+
+            html:has(body.printing-detail),
+            body.printing-detail {
+                height: auto !important;
+                min-height: 0 !important;
+                display: block !important;
+                overflow: visible !important;
+                background: #fff !important;
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+
+            body.printing-detail #detailView {
+                display: block !important;
+                padding: 8px 12px !important;
+                background: #fff !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            body.printing-detail .detail-hdr,
+            body.printing-detail .date-filter,
+            body.printing-detail .p-del {
+                display: none !important;
+            }
+
+            body.printing-detail .detail-print-range.has-range {
+                display: block !important;
+            }
+
+            body.printing-detail .board {
+                grid-template-columns: 1fr 1fr !important;
+                gap: 10px !important;
+            }
+
+            body.printing-detail .panel {
+                overflow: visible !important;
+                background: #fff !important;
+                box-shadow: none !important;
+            }
+
+            body.printing-detail .p-row {
+                page-break-inside: avoid;
+                break-inside: avoid;
+            }
         }
 
         /* ── STATUS ── */
@@ -1241,6 +1321,7 @@
         <div class="wrap">
             <div class="detail-hdr">
                 <button class="back-btn" id="backToList">← All Khata</button>
+                <button class="detail-print-btn" id="detailPrintBtn" title="Print this Khata">🖨️ Print</button>
             </div>
 
             <div class="detail-title-row">
@@ -1262,6 +1343,7 @@
                 <span class="filter-active-badge" id="filterBadge">Filtered</span>
                 <button class="filter-clear-btn" id="filterClear" onclick="clearDateFilter()">✕ Clear</button>
             </div>
+            <div class="detail-print-range" id="detailPrintRange"></div>
 
             <div class="board">
                 <!-- AAVAK PANEL -->
@@ -2210,12 +2292,23 @@
             const aavakEntries = filtered.filter(e => e.aavak > 0);
             const javakEntries = filtered.filter(e => e.javak > 0);
 
-            // Update badge
+            // Update badge & print date range label
             const badge = $('filterBadge');
+            const prRange = $('detailPrintRange');
             if (isFiltered) {
                 badge.classList.add('show');
+                if (prRange) {
+                    const fLbl = fromVal ? _fmtKhataDateLabel(fromVal) : 'Start';
+                    const tLbl = toVal ? _fmtKhataDateLabel(toVal) : 'Today';
+                    prRange.textContent = `Filter: ${fLbl} → ${tLbl}`;
+                    prRange.classList.add('has-range');
+                }
             } else {
                 badge.classList.remove('show');
+                if (prRange) {
+                    prRange.textContent = '';
+                    prRange.classList.remove('has-range');
+                }
             }
 
             const doDelete = async (id, dateStr) => {
@@ -2715,15 +2808,27 @@
         window.addEventListener('beforeprint', () => {
             if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
                 document.body.classList.add('printing-report');
+                document.body.classList.remove('printing-detail');
+            } else if ($('detailView') && $('detailView').classList.contains('active')) {
+                document.body.classList.add('printing-detail');
+                document.body.classList.remove('printing-report');
             }
         });
         window.addEventListener('afterprint', () => {
             document.body.classList.remove('printing-report');
+            document.body.classList.remove('printing-detail');
         });
         $('reportPrintBtn').addEventListener('click', () => {
+            document.body.classList.remove('printing-detail');
             document.body.classList.add('printing-report');
             window.print();
             setTimeout(() => document.body.classList.remove('printing-report'), 500);
+        });
+        $('detailPrintBtn').addEventListener('click', () => {
+            document.body.classList.remove('printing-report');
+            document.body.classList.add('printing-detail');
+            window.print();
+            setTimeout(() => document.body.classList.remove('printing-detail'), 500);
         });
 
         // ── MASTER & PAST INCOME logic ──
