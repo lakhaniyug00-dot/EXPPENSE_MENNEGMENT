@@ -2371,11 +2371,10 @@
                     <span>${isVercelHost ? '📊 Download Excel (.xlsx)' : '📊 Excel Saved: C:\\Expense_Data'}</span>
                 </div>
                 <div id="account-actions" style="display:flex; align-items:center; gap:8px;">
-                    <div id="account-user-chip" title="Click to switch account / ખાતું બદલો" style="display:flex; align-items:center; gap:9px; background:#fff; border:1.5px solid #cbd5e1; border-radius:12px; padding:5px 14px; box-shadow:0 2px 6px rgba(0,0,0,0.05); cursor:pointer; user-select:none; transition:all 0.15s ease;">
+                    <div id="account-user-chip" title="Account &amp; Security Settings" style="display:flex; align-items:center; gap:9px; background:#fff; border:1.5px solid #cbd5e1; border-radius:12px; padding:5px 14px; box-shadow:0 2px 6px rgba(0,0,0,0.05); cursor:pointer; user-select:none; transition:all 0.15s ease;">
                         <div id="user-chip-avatar" style="width:26px; height:26px; border-radius:7px; background:#0F172A; color:#fff; display:flex; align-items:center; justify-content:center; font-family:'Inter', sans-serif; font-size:13px; font-weight:800; flex-shrink:0;">${escapeHtml(initial)}</div>
                         <span id="user-chip-name" style="font-family:'Inter', -apple-system, sans-serif; font-size:14.5px; font-weight:700; color:#0F172A; letter-spacing:0.2px;">${escapeHtml(displayName)}</span>
                     </div>
-                    <button id="account-switch-btn" type="button" title="Switch Account / ખાતું બદલો" style="background:#e3f3ff; border:1.5px solid #1a3a8a; border-radius:999px; padding:5px 14px; cursor:pointer; color:#1a3a8a; font-family:'Inter', sans-serif; font-size:14px; font-weight:600; display:inline-flex; align-items:center; gap:5px; transition:all 0.15s ease;">👥 Switch</button>
                     <button id="open-excel-btn" type="button" title="Open Excel Hub / Download Spreadsheet" style="background:#f0fdf4; border:1.5px solid #16a34a; border-radius:999px; padding:5px 13px; cursor:pointer; color:#15803d; font-family:'Inter', sans-serif; font-size:13.5px; font-weight:700; display:inline-flex; align-items:center; gap:4px; transition:all 0.15s ease;">📊 Excel</button>
                 </div>
             `;
@@ -2383,53 +2382,44 @@
 
         // Attach listeners
         document.getElementById('account-user-chip')?.addEventListener('click', openAccountModal);
-        document.getElementById('account-switch-btn')?.addEventListener('click', openAccountModal);
         document.getElementById('open-excel-btn')?.addEventListener('click', () => AppAPI.handleExcelClick());
     }
 
     function renderAccountModal() {
-        if (document.getElementById('account-modal-overlay')) return;
+        const existing = document.getElementById('account-modal-overlay');
+        if (existing) existing.remove();
 
         const overlay = document.createElement('div');
         overlay.id = 'account-modal-overlay';
         overlay.style.cssText = 'position:fixed; inset:0; background:rgba(15, 23, 42, 0.65); backdrop-filter:blur(4px); z-index:100000; display:none; align-items:center; justify-content:center; padding:16px;';
 
-        overlay.innerHTML = `
-            <div style="background:#FFFDF5; border:2px solid #1a3a8a; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:440px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif;">
-                <button id="modal-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:24px; cursor:pointer; color:#1a3a8a; line-height:1;">✕</button>
-                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; padding-right:24px;">
-                    <div>
-                        <div style="font-size:24px; font-weight:800; color:#1a3a8a; line-height:1.1; letter-spacing:-0.3px;">Select Account</div>
-                        <div style="font-size:13px; color:#5a5030; font-weight:500; margin-top:2px;">ઝડપી લૉગિન / 1-Click Multi-Account</div>
-                    </div>
-                    <div style="display:flex; gap:6px;">
-                        <button id="modal-btn-add" type="button" style="background:#e8f9ef; border:1.5px solid #10b981; color:#0f766e; border-radius:8px; padding:5px 12px; font-size:13px; font-weight:700; cursor:pointer;">＋ Add</button>
-                        <button id="modal-btn-manage" type="button" style="background:#fff; border:1.5px solid #cbd5e1; color:#1a3a8a; border-radius:8px; padding:5px 12px; font-size:13px; font-weight:700; cursor:pointer;">✏️ Manage</button>
-                    </div>
-                </div>
+        const activeUname = getActiveUser();
+        const dispName = capitalize(activeUname);
+        const initial = dispName.charAt(0).toUpperCase();
 
-                <div id="modal-add-panel" style="display:none; background:#f5eed8; border:1.5px solid #d9c98a; border-radius:12px; padding:12px; margin-bottom:14px;">
-                    <label style="font-size:13px; font-weight:700; color:#1a3a8a; display:block; margin-bottom:6px;">New Account Name / નામ</label>
-                    <div style="display:flex; gap:8px;">
-                        <input type="text" id="modal-add-input" placeholder="e.g. tapugi" autocomplete="off" style="flex:1; padding:9px 12px; border:1.5px solid #c9b97b; border-radius:8px; font-size:14px; font-weight:600; outline:none; background:#fff; color:#1a3a8a;" />
-                        <button id="modal-add-save-btn" type="button" style="background:#1a3a8a; color:#fff; border:none; border-radius:8px; padding:9px 14px; font-size:13.5px; font-weight:700; cursor:pointer;">💾 Save</button>
+        overlay.innerHTML = `
+            <div style="background:#FFFDF5; border:2px solid #1a3a8a; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,0.25); width:100%; max-width:420px; padding:24px 22px; position:relative; font-family:'Inter', -apple-system, sans-serif;">
+                <button id="modal-close-btn" style="position:absolute; top:14px; right:18px; background:none; border:none; font-size:24px; cursor:pointer; color:#1a3a8a; line-height:1;">✕</button>
+                <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px; padding-right:24px;">
+                    <div style="width:42px; height:42px; border-radius:11px; background:#0F172A; color:#fff; display:flex; align-items:center; justify-content:center; font-size:18px; font-weight:800; flex-shrink:0;">${escapeHtml(initial)}</div>
+                    <div>
+                        <div style="font-size:21px; font-weight:800; color:#1a3a8a; line-height:1.15;">${escapeHtml(dispName)}</div>
+                        <div style="font-size:12.5px; color:#2563eb; font-weight:700; margin-top:2px;">● Logged In</div>
                     </div>
                 </div>
 
                 <div id="modal-alert" style="display:none; padding:8px 12px; border-radius:8px; font-size:13px; font-weight:600; margin-bottom:12px;"></div>
 
-                <div id="modal-accounts-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; max-height:240px; overflow-y:auto; padding:2px;"></div>
-
-                <div id="modal-security-bar" style="margin-top:14px; padding:12px; background:#f8f5eb; border:1.5px solid #dfd3a7; border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                <div id="modal-security-bar" style="padding:14px; background:#f8f5eb; border:1.5px solid #dfd3a7; border-radius:12px; display:flex; flex-direction:column; gap:12px;">
                     <div style="min-width:0;">
-                        <div style="font-size:13px; font-weight:800; color:#1a3a8a;">🔐 App Password &amp; Recovery</div>
-                        <div id="modal-security-status" style="font-size:11.5px; color:#5a5030; margin-top:2px;">Checking lock status...</div>
+                        <div style="font-size:13.5px; font-weight:800; color:#1a3a8a;">🔐 App Password &amp; Email</div>
+                        <div id="modal-security-status" style="font-size:12px; color:#5a5030; margin-top:3px;">Checking lock status...</div>
                     </div>
-                    <div id="modal-security-actions" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+                    <div id="modal-security-actions" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
                 </div>
 
-                <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #d9c98a; font-size:12.5px; color:#6b5d2a; text-align:center;">
-                    🔒 Isolated workspace &amp; real-time sync for each account across all devices.
+                <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #d9c98a; font-size:12px; color:#6b5d2a; text-align:center;">
+                    🔒 Log out to switch accounts securely with a password.
                 </div>
             </div>
         `;
@@ -2438,113 +2428,6 @@
 
         document.getElementById('modal-close-btn').addEventListener('click', closeAccountModal);
         overlay.addEventListener('click', (e) => { if (e.target === overlay) closeAccountModal(); });
-
-        const btnAdd = document.getElementById('modal-btn-add');
-        const addPanel = document.getElementById('modal-add-panel');
-        const inputNew = document.getElementById('modal-add-input');
-        const btnSave = document.getElementById('modal-add-save-btn');
-        const btnManage = document.getElementById('modal-btn-manage');
-
-        btnAdd.addEventListener('click', () => {
-            if (addPanel.style.display === 'none') {
-                addPanel.style.display = 'block';
-                inputNew.focus();
-            } else {
-                addPanel.style.display = 'none';
-            }
-        });
-
-        btnManage.addEventListener('click', () => {
-            manageMode = !manageMode;
-            btnManage.textContent = manageMode ? '✓ Done' : '✏️ Manage';
-            btnManage.style.background = manageMode ? '#fee2e2' : '#fff';
-            btnManage.style.borderColor = manageMode ? '#ef4444' : '#cbd5e1';
-            btnManage.style.color = manageMode ? '#b3261e' : '#1a3a8a';
-            renderModalChips();
-        });
-
-        async function handleSaveNew() {
-            const raw = (inputNew.value || '').trim();
-            if (!raw) {
-                showModalAlert('Please enter an account name', true);
-                return;
-            }
-            inputNew.value = '';
-            addPanel.style.display = 'none';
-            closeAccountModal();
-            await AppAPI.selectAccount(raw);
-        }
-
-        btnSave.addEventListener('click', handleSaveNew);
-        inputNew.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); handleSaveNew(); }
-        });
-    }
-
-    function showModalAlert(msg, isErr = false) {
-        const el = document.getElementById('modal-alert');
-        if (!el) return;
-        el.textContent = msg;
-        el.style.background = isErr ? '#fee2e2' : '#ecfdf5';
-        el.style.color = isErr ? '#b3261e' : '#065f46';
-        el.style.border = '1px solid ' + (isErr ? '#fca5a5' : '#6ee7b7');
-        el.style.display = 'block';
-        setTimeout(() => el.style.display = 'none', 3000);
-    }
-
-    async function renderModalChips() {
-        const grid = document.getElementById('modal-accounts-grid');
-        if (!grid) return;
-
-        grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#5a5030; padding:14px; font-size:13.5px;">Loading accounts...</div>';
-        const accounts = await AppAPI.loadAccounts();
-        grid.innerHTML = '';
-
-        if (!accounts.length) {
-            grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#5a5030; padding:14px; font-size:13.5px;">No accounts yet. Click ＋ Add to create one.</div>';
-            return;
-        }
-
-        const activeUname = getActiveUser();
-
-        accounts.forEach((acc, idx) => {
-            const uname = (acc.username || '').toLowerCase();
-            const displayName = capitalize(uname);
-            const isCurrent = uname === activeUname;
-            const initial = displayName.charAt(0).toUpperCase();
-            const color = AVATAR_COLORS[idx % AVATAR_COLORS.length];
-
-            const chip = document.createElement('div');
-            chip.className = 'user-modal-chip';
-            chip.style.cssText = 'background:' + (isCurrent ? '#eff6ff' : '#fff') + '; border:1.5px solid ' + (isCurrent ? '#2563eb' : '#d9c98a') + '; border-radius:12px; padding:10px 12px; display:flex; align-items:center; gap:10px; cursor:pointer; position:relative; transition:all 0.15s ease; box-shadow:0 2px 6px rgba(40,30,10,0.06); user-select:none;';
-
-            chip.innerHTML = `
-                <div style="width:32px; height:32px; border-radius:8px; background:${color}; color:#fff; display:flex; align-items:center; justify-content:center; font-family:'Inter', sans-serif; font-size:14px; font-weight:800; flex-shrink:0;">${escapeHtml(initial)}</div>
-                <div style="flex:1; min-width:0;">
-                    <div style="font-family:'Inter', -apple-system, sans-serif; font-size:14.5px; font-weight:700; color:#0F172A; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(displayName)}</div>
-                    ${isCurrent ? '<div style="font-size:11px; font-weight:700; color:#2563eb;">● Active</div>' : ''}
-                </div>
-                ${manageMode && uname !== 'valam' ? '<button class="chip-delete-btn" title="Delete account" style="position:absolute; top:4px; right:4px; width:22px; height:22px; border-radius:50%; background:#ef4444; color:#fff; border:none; cursor:pointer; font-size:12px; font-weight:800; display:flex; align-items:center; justify-content:center; line-height:1;">✕</button>' : ''}
-            `;
-
-            chip.addEventListener('click', async (e) => {
-                if (e.target.closest('.chip-delete-btn')) {
-                    e.stopPropagation();
-                    if (confirm('Delete account "' + displayName + '" and all its data?')) {
-                        await AppAPI.deleteAccount(uname);
-                        renderModalChips();
-                    }
-                    return;
-                }
-                if (manageMode) return;
-                closeAccountModal();
-                if (uname !== activeUname) {
-                    await AppAPI.selectAccount(uname);
-                }
-            });
-
-            grid.appendChild(chip);
-        });
     }
 
     function openAccountModal() {
@@ -2552,7 +2435,6 @@
         const overlay = document.getElementById('account-modal-overlay');
         if (overlay) {
             overlay.style.display = 'flex';
-            renderModalChips();
             if (typeof refreshModalSecurityBar === 'function') refreshModalSecurityBar();
         }
     }
@@ -2660,7 +2542,7 @@
         if (ov) return ov;
         ov = document.createElement('div');
         ov.id = 'app-lock-overlay';
-        ov.style.cssText = 'display:none; position:fixed; inset:0; z-index:9999999; background:rgba(245,243,238,0.96); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); align-items:center; justify-content:center; padding:18px; font-family:"Inter",-apple-system,sans-serif;';
+        ov.style.cssText = 'display:none; position:fixed; inset:0; z-index:9999999; background:#F5F1E6; align-items:center; justify-content:center; padding:18px; font-family:"Inter",-apple-system,sans-serif;';
         document.body.appendChild(ov);
         return ov;
     }
@@ -2672,10 +2554,113 @@
 
     let _activeResetToken = '';
 
-    function openLockOverlay(mode = 'unlock', customMsg = '') {
-        const u = getActiveUser();
+    async function _switchTargetOnLockScreen(rawName) {
+        const targetU = String(rawName || '').trim().toLowerCase();
+        if (!targetU) return;
+        let hasPw = _readLockMeta(targetU).hasPassword;
+        if (isBackendActive) {
+            try {
+                const res = await fetchWithTimeout(API_BASE + '/api/auth/lock/status?username=' + encodeURIComponent(targetU) + '&_t=' + Date.now(), { cache: 'no-store' }, 6000);
+                if (res.ok) {
+                    const d = await res.json();
+                    if (d && d.success) {
+                        _saveLockMeta(targetU, d);
+                        hasPw = Boolean(d.hasPassword);
+                    }
+                }
+            } catch (e) { }
+        }
+        if (hasPw) {
+            openLockOverlay('unlock', '', targetU, { fromSwitch: true });
+        } else {
+            openLockOverlay('setup', 'Set password & email to open ' + capitalize(targetU) + '.', targetU, { fromSwitch: true });
+        }
+    }
+
+    async function _renderLockAccountSwitcher(selectedUser, wrapEl) {
+        if (!wrapEl) return;
+        let list = [];
+        try { list = await AppAPI.loadAccounts(); } catch (e) { }
+        const names = new Set(['valam']);
+        list.forEach(a => { if (a && a.username) names.add(String(a.username).trim().toLowerCase()); });
+        if (selectedUser) names.add(selectedUser);
+
+        let pillsHtml = '';
+        Array.from(names).forEach((uname) => {
+            const isSel = uname === selectedUser;
+            const dName = capitalize(uname);
+            pillsHtml += `<button type="button" data-lock-acc="${escapeHtml(uname)}" style="display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;border:1.5px solid ${isSel ? '#0F172A' : '#d5ceb8'};background:${isSel ? '#0F172A' : '#FAF6EC'};color:${isSel ? '#fff' : '#333'};">${escapeHtml(dName)}</button>`;
+        });
+        wrapEl.innerHTML = `
+            <div style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;text-align:center;">Switch Account</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+                ${pillsHtml}
+                <button type="button" id="lock-add-acc-toggle" style="padding:5px 10px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;border:1.5px dashed #3D7A5A;background:#EDF4F0;color:#285e42;">＋ Add</button>
+            </div>
+            <div id="lock-add-acc-box" style="display:none;margin-top:8px;">
+                <div style="display:flex;gap:6px;">
+                    <input id="lock-add-acc-input" type="text" placeholder="Enter account name" autocomplete="off" style="flex:1;padding:7px 10px;border:1.5px solid #d5ceb8;border-radius:8px;font-size:13px;font-weight:600;outline:none;background:#fff;">
+                    <button id="lock-add-acc-go" type="button" style="padding:7px 12px;border:none;border-radius:8px;background:#0F172A;color:#fff;font-size:12.5px;font-weight:700;cursor:pointer;">Go</button>
+                </div>
+            </div>`;
+
+        wrapEl.querySelectorAll('[data-lock-acc]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const picked = btn.getAttribute('data-lock-acc');
+                if (picked && picked !== selectedUser) _switchTargetOnLockScreen(picked);
+            });
+        });
+        const toggleBtn = document.getElementById('lock-add-acc-toggle');
+        const addBox = document.getElementById('lock-add-acc-box');
+        const addInp = document.getElementById('lock-add-acc-input');
+        const addGo = document.getElementById('lock-add-acc-go');
+        toggleBtn?.addEventListener('click', () => {
+            if (!addBox) return;
+            addBox.style.display = addBox.style.display === 'none' ? 'block' : 'none';
+            if (addBox.style.display === 'block') addInp?.focus();
+        });
+        const submitNewAcc = () => {
+            const nm = (addInp?.value || '').trim();
+            if (nm) _switchTargetOnLockScreen(nm);
+        };
+        addGo?.addEventListener('click', submitNewAcc);
+        addInp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitNewAcc(); } });
+    }
+
+    async function _completeAccountAuthAndEnter(u, token, toastMsg) {
+        const prevUser = getActiveUser();
+        if (token) _safeLocalSet(TOKEN_KEY, token);
+        _safeLocalSet(USER_KEY, u);
+        _safeLocalSet(USER_NAME_KEY, capitalize(u));
+        try {
+            const list = await AppAPI.loadAccounts();
+            if (!list.some(a => (a.username || '').toLowerCase() === u)) {
+                list.push({ username: u });
+                _safeLocalSet(ACCOUNTS_KEY, JSON.stringify(list));
+            }
+        } catch (e) { }
+
+        if (u !== prevUser) {
+            const ov = _ensureLockOverlayElement();
+            ov.style.display = 'flex';
+            ov.innerHTML = `<div style="background:#FFFFFF; border:1.5px solid #dfd7c4; border-radius:20px; padding:26px; width:min(360px, 92vw); text-align:center; box-shadow:0 24px 70px rgba(0,0,0,0.22);"><div style="font-size:28px;margin-bottom:8px;">🔓</div><div style="font-size:17px;font-weight:800;color:#1A1A1A;">Opening ${escapeHtml(capitalize(u))}…</div><div style="font-size:12.5px;color:#5A5A5A;margin-top:4px;">Syncing account data</div></div>`;
+            try { await AppAPI.syncUserDataFromBackend(); } catch (e) { }
+            try { new BroadcastChannel('khata_sync').postMessage({ type: 'user-switched', user: u }); } catch (e) { }
+            window.location.reload();
+            return;
+        }
+        try { if (isBackendActive) await AppAPI.syncUserDataFromBackend(); } catch (e) { }
+        AppAPI.updateUi();
+        updateHeaderLockBtn();
+        _closeLockOverlay();
+        showNotificationToast(toastMsg);
+    }
+
+    function openLockOverlay(mode = 'unlock', customMsg = '', targetUser = '', opts = {}) {
+        const u = (targetUser || getActiveUser()).trim().toLowerCase() || 'valam';
         const disp = capitalize(u);
         const meta = _readLockMeta(u);
+        const fromSwitch = Boolean(opts && opts.fromSwitch) || (u !== getActiveUser());
         const ov = _ensureLockOverlayElement();
         ov.style.display = 'flex';
 
@@ -2695,10 +2680,11 @@
             if (!isChange) {
                 bodyHtml = `
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Set App Password</div>
-                        ${(!meta.hasPassword || _isDeviceTrustedForMeta(u, meta)) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
+                        <div style="font-size:20px; font-weight:800; color:#1A1A1A;">🔐 Set Password · ${escapeHtml(disp)}</div>
+                        ${(!fromSwitch && (!meta.hasPassword || _isDeviceTrustedForMeta(u, meta))) ? '<button id="lock-close-btn" type="button" style="border:none; background:none; font-size:20px; cursor:pointer; color:#666;">✕</button>' : ''}
                     </div>
-                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:14px;">Add your password &amp; email once for Forgot Password OTP recovery. This device stays remembered.</div>
+                    ${customMsg ? '<div style="background:#EDF4F0;color:#285e42;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:10px;">' + escapeHtml(customMsg) + '</div>' : ''}
+                    <div style="font-size:12.5px; color:#5A5A5A; margin-bottom:12px;">Add your password &amp; email once for Forgot Password OTP recovery. This device stays remembered.</div>
                     <div style="margin-bottom:10px;">
                         <label style="display:block;font-size:11.5px;font-weight:700;color:#5A5A5A;margin-bottom:4px;">PASSWORD (MIN 4 CHARS)</label>
                         <div style="position:relative;">
@@ -2715,8 +2701,9 @@
                         <input id="lock-email" type="email" placeholder="e.g. name@gmail.com" style="${inpCss}">
                     </div>
                     <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
-                    <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Remember This Device</button>
-                    ${!meta.hasPassword ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}`;
+                    <button id="lock-setup-submit" type="button" style="${btnPrimary}">Save Password &amp; Open Account</button>
+                    ${(!meta.hasPassword && !fromSwitch) ? '<div style="text-align:center; margin-top:10px;"><button id="lock-skip-btn" type="button" style="background:none;border:none;color:#666;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:underline;">Skip for now (set later in Account)</button></div>' : ''}
+                    <div id="lock-account-switcher" style="margin-top:14px;padding-top:12px;border-top:1px dashed #d5ceb8;"></div>`;
             } else {
                 bodyHtml = `
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -2832,13 +2819,16 @@
                     <span>Remember this device (don't ask again here)</span>
                 </label>
                 <div id="lock-err" style="display:none; color:#C24E1E; background:#FDF0EB; border:1px solid #f0b8a8; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
-                <button id="lock-unlock-submit" type="button" style="${btnPrimary}">🔓 Unlock</button>
+                <button id="lock-unlock-submit" type="button" style="${btnPrimary}">🔓 Unlock ${escapeHtml(disp)}</button>
                 <div style="text-align:center; margin-top:12px;">
                     <button id="lock-forgot-btn" type="button" style="background:none;border:none;color:#1a3a8a;font-size:13px;font-weight:700;cursor:pointer;">Forgot Password?</button>
-                </div>`;
+                </div>
+                <div id="lock-account-switcher" style="margin-top:14px;padding-top:12px;border-top:1px dashed #d5ceb8;"></div>`;
         }
 
         ov.innerHTML = `<div style="background:#FFFFFF; border:1.5px solid #dfd7c4; border-radius:20px; padding:24px; width:min(420px, 95vw); max-height:92vh; overflow-y:auto; box-shadow:0 24px 70px rgba(0,0,0,0.22);">${bodyHtml}</div>`;
+        const switcherEl = document.getElementById('lock-account-switcher');
+        if (switcherEl) _renderLockAccountSwitcher(u, switcherEl);
 
         const showErr = (msg) => {
             const el = document.getElementById('lock-err');
@@ -2878,6 +2868,7 @@
                     const hasEmail = Boolean(email && email.includes('@') && email.includes('.'));
                     if (!hasEmail) return showErr('Please enter a valid email address (used for OTP).');
 
+                    let tokenVal = '';
                     if (isBackendActive) {
                         try {
                             const res = await fetch(API_BASE + '/api/auth/lock/setup', {
@@ -2887,7 +2878,7 @@
                             });
                             const d = await res.json();
                             if (!res.ok || !d.success) return showErr(d.error || 'Could not save password.');
-                            if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                            tokenVal = d.token || '';
                             _saveLockMeta(u, d);
                             _trustCurrentDevice(u, d.pwVersion, true);
                         } catch (e) { return showErr('Network error saving password.'); }
@@ -2905,9 +2896,7 @@
                         _saveLockMeta(u, { hasPassword: true, pwVersion, emailMask: offRec.emailMask });
                         _trustCurrentDevice(u, pwVersion, true);
                     }
-                    updateHeaderLockBtn();
-                    _closeLockOverlay();
-                    showNotificationToast('🔐 Password saved & this device remembered!');
+                    await _completeAccountAuthAndEnter(u, tokenVal, '🔐 Password saved & ' + disp + ' unlocked!');
                 };
                 document.getElementById('lock-setup-submit')?.addEventListener('click', submitSetup);
             } else {
@@ -3089,7 +3078,7 @@
             });
         } else if (mode === 'forgot') {
             setTimeout(() => document.getElementById('lock-rec-identifier')?.focus(), 40);
-            document.getElementById('lock-back-unlock')?.addEventListener('click', () => openLockOverlay('unlock'));
+            document.getElementById('lock-back-unlock')?.addEventListener('click', () => openLockOverlay('unlock', '', u, opts));
             let lastIdentifier = '';
             const sendOtpToEmail = async (isResend = false) => {
                 const identifier = isResend ? lastIdentifier : (document.getElementById('lock-rec-identifier')?.value || '').trim().toLowerCase();
@@ -3174,6 +3163,7 @@
                 const confPw = (document.getElementById('lock-reset-conf')?.value || '').trim();
                 if (newPw.length < 4) return showErr('Password must be at least 4 characters.');
                 if (newPw !== confPw) return showErr('Passwords do not match.');
+                let resetTokenVal = '';
                 if (isBackendActive) {
                     try {
                         const res = await fetch(API_BASE + '/api/auth/lock/reset', {
@@ -3183,7 +3173,7 @@
                         });
                         const d = await res.json();
                         if (!res.ok || !d.success) return showErr(d.error || 'Reset failed.');
-                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                        resetTokenVal = d.token || '';
                         _saveLockMeta(u, d);
                         _trustCurrentDevice(u, d.pwVersion, true);
                     } catch (e) { return showErr('Network error resetting password.'); }
@@ -3198,9 +3188,7 @@
                     _trustCurrentDevice(u, off.pwVersion, true);
                 }
                 _activeResetToken = '';
-                updateHeaderLockBtn();
-                _closeLockOverlay();
-                showNotificationToast('✅ Password reset & this device unlocked!');
+                await _completeAccountAuthAndEnter(u, resetTokenVal, '✅ Password reset & ' + disp + ' unlocked!');
             });
         } else if (mode === 'unlock') {
             setTimeout(() => document.getElementById('lock-unlock-pw')?.focus(), 40);
@@ -3208,6 +3196,7 @@
                 const pw = (document.getElementById('lock-unlock-pw')?.value || '').trim();
                 const remember = Boolean(document.getElementById('lock-remember-chk')?.checked);
                 if (!pw) return showErr('Please enter your password.');
+                let unlockTokenVal = '';
                 if (isBackendActive) {
                     try {
                         const res = await fetch(API_BASE + '/api/auth/lock/unlock', {
@@ -3217,7 +3206,7 @@
                         });
                         const d = await res.json();
                         if (!res.ok || !d.success) return showErr(d.error || 'Incorrect password.');
-                        if (d.token) _safeLocalSet(TOKEN_KEY, d.token);
+                        unlockTokenVal = d.token || '';
                         _saveLockMeta(u, d);
                         _trustCurrentDevice(u, d.pwVersion, remember);
                     } catch (e) {
@@ -3235,15 +3224,13 @@
                     }
                     _trustCurrentDevice(u, off.pwVersion || meta.pwVersion, remember);
                 }
-                updateHeaderLockBtn();
-                _closeLockOverlay();
-                showNotificationToast(remember ? '🔓 Unlocked & device remembered!' : '🔓 Unlocked for this session!');
+                await _completeAccountAuthAndEnter(u, unlockTokenVal, remember ? '🔓 Unlocked & device remembered!' : '🔓 Unlocked for this session!');
             };
             document.getElementById('lock-unlock-submit')?.addEventListener('click', doUnlock);
             document.getElementById('lock-unlock-pw')?.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') { e.preventDefault(); doUnlock(); }
             });
-            document.getElementById('lock-forgot-btn')?.addEventListener('click', () => openLockOverlay('forgot'));
+            document.getElementById('lock-forgot-btn')?.addEventListener('click', () => openLockOverlay('forgot', '', u, opts));
         }
     }
 
@@ -3299,12 +3286,13 @@
         const u = getActiveUser();
         const meta = _readLockMeta(u);
         closeAccountModal();
+        _clearDeviceTrust(u);
+        try { localStorage.removeItem(TOKEN_KEY); } catch (e) { }
         if (!meta.hasPassword) {
-            openLockOverlay('setup');
+            openLockOverlay('setup', 'Set password & email before logging out.', u, { fromSwitch: true });
             return;
         }
-        _clearDeviceTrust(u);
-        openLockOverlay('unlock');
+        openLockOverlay('unlock', 'Logged out. Enter password to see data.', u);
     }
 
     function ensureHeaderLockBtn() {
@@ -3331,8 +3319,8 @@
         const u = getActiveUser();
         const meta = _readLockMeta(u);
         if (meta.hasPassword) {
-            btn.textContent = '🔒 Lock';
-            btn.title = 'Lock this device (require password on next open)';
+            btn.textContent = '🚪 Log Out';
+            btn.title = 'Log out (require password to view data or switch account)';
         } else {
             btn.textContent = '🔐 Password';
             btn.title = 'Set App Password & Recovery Email';
@@ -3349,13 +3337,13 @@
             const hint = meta.emailMask || '';
             st.textContent = '✅ Password active (this device remembered)' + (hint ? ' — ' + hint : '');
             act.innerHTML = `
-                <button id="sec-change-btn" type="button" style="background:#fff;border:1.5px solid #1a3a8a;color:#1a3a8a;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">🔑 Change</button>
-                <button id="sec-lock-btn" type="button" style="background:#1A1A1A;border:none;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">🔒 Lock Now</button>`;
+                <button id="sec-change-btn" type="button" style="background:#fff;border:1.5px solid #1a3a8a;color:#1a3a8a;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;">🔑 Change Password / Email</button>
+                <button id="sec-lock-btn" type="button" style="background:#1A1A1A;border:none;color:#fff;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer;">🚪 Log Out</button>`;
             document.getElementById('sec-change-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('change'); });
             document.getElementById('sec-lock-btn')?.addEventListener('click', lockThisDevice);
         } else {
             st.textContent = '⚠️ No password set yet — add password & email';
-            act.innerHTML = `<button id="sec-setup-btn" type="button" style="background:#3D7A5A;border:none;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">🔐 Set Password</button>`;
+            act.innerHTML = `<button id="sec-setup-btn" type="button" style="background:#3D7A5A;border:none;color:#fff;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer;">🔐 Set Password</button>`;
             document.getElementById('sec-setup-btn')?.addEventListener('click', () => { closeAccountModal(); openLockOverlay('setup'); });
         }
     }

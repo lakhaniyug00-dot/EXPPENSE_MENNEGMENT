@@ -11,7 +11,7 @@
         href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=5.0"></script>
+    <script src="api.js?v=5.1"></script>
     <style>
         :root {
             --paper: #F5F1E6;
@@ -1888,19 +1888,14 @@
                     </div>
                     <div id="account-actions" style="display:inline-flex;align-items:center;gap:8px;">
                         <div id="account-user-chip" onclick="openAccountModal()"
-                            title="Click to switch account / ખાતું બદલો"
+                            title="Account &amp; Security Settings"
                             style="display:inline-flex;align-items:center;gap:9px;background:#fff;border:1.5px solid #cbd5e1;border-radius:12px;padding:5px 14px;box-shadow:0 2px 6px rgba(0,0,0,0.05);cursor:pointer;user-select:none;transition:all 0.15s ease;">
                             <div id="user-chip-avatar"
-                                style="width:26px;height:26px;border-radius:7px;background:#0F172A;color:#fff;display:flex;align-items:center;justify-content:center;font-family:'Inter',sans-serif;font-size:13px;font-weight:800;flex-shrink:0;">
+                                style="width:26px; height:26px; border-radius:7px; background:#0F172A; color:#fff; display:flex; align-items:center; justify-content:center; font-family:'Inter', sans-serif; font-size:13px; font-weight:800; flex-shrink:0;">
                                 V</div>
                             <span id="user-chip-name"
-                                style="font-family:'Inter',-apple-system,sans-serif;font-size:14.5px;font-weight:700;color:#0F172A;letter-spacing:0.2px;">Valam</span>
+                                style="font-family:'Inter', -apple-system, sans-serif; font-size:14.5px; font-weight:700; color:#0F172A; letter-spacing:0.2px;">Valam</span>
                         </div>
-                        <button id="account-switch-btn" type="button" onclick="openAccountModal()"
-                            title="Switch Account / ખાતું બદલો"
-                            style="background:#e3f3ff;border:1.5px solid #1a3a8a;border-radius:999px;padding:5px 14px;cursor:pointer;color:#1a3a8a;font-family:'Inter',sans-serif;font-size:14px;font-weight:600;display:inline-flex;align-items:center;gap:5px;transition:all 0.15s ease;">👥
-                            Switch</button>
-
                     </div>
                 </div>
 

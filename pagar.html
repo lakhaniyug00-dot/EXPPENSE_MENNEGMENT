@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="api.js?v=5.0"></script>
+    <script src="api.js?v=5.1"></script>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@400;600;700;800&display=swap"
         rel="stylesheet" />
@@ -978,12 +978,10 @@
                     <span>📊 Excel Saved: C:\Expense_Data</span>
                 </div>
                 <div id="account-actions" style="display:inline-flex;align-items:center;gap:8px;">
-                    <div id="account-user-chip" onclick="openAccountModal()" title="Click to switch account / ખાતું બદલો" style="display:inline-flex;align-items:center;gap:9px;background:#fff;border:1.5px solid #cbd5e1;border-radius:12px;padding:5px 14px;box-shadow:0 2px 6px rgba(0,0,0,0.05);cursor:pointer;user-select:none;transition:all 0.15s ease;">
+                    <div id="account-user-chip" onclick="openAccountModal()" title="Account &amp; Security Settings" style="display:inline-flex;align-items:center;gap:9px;background:#fff;border:1.5px solid #cbd5e1;border-radius:12px;padding:5px 14px;box-shadow:0 2px 6px rgba(0,0,0,0.05);cursor:pointer;user-select:none;transition:all 0.15s ease;">
                         <div id="user-chip-avatar" style="width:26px;height:26px;border-radius:7px;background:#0F172A;color:#fff;display:flex;align-items:center;justify-content:center;font-family:'Inter',sans-serif;font-size:13px;font-weight:800;flex-shrink:0;">V</div>
                         <span id="user-chip-name" style="font-family:'Inter',-apple-system,sans-serif;font-size:14.5px;font-weight:700;color:#0F172A;letter-spacing:0.2px;">Valam</span>
                     </div>
-                    <button id="account-switch-btn" type="button" onclick="openAccountModal()" title="Switch Account / ખાતું બદલો" style="background:#e3f3ff;border:1.5px solid #1a3a8a;border-radius:999px;padding:5px 14px;cursor:pointer;color:#1a3a8a;font-family:'Inter',sans-serif;font-size:14px;font-weight:600;display:inline-flex;align-items:center;gap:5px;transition:all 0.15s ease;">👥 Switch</button>
-
                 </div>
             </div>
         </div>
