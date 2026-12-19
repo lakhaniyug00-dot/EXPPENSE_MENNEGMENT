@@ -1960,7 +1960,8 @@
             const pasarvoList = [];
 
             try {
-                const mastersRaw = await storageGet('khata:master_entries');
+                const curY = getActiveYear();
+                const mastersRaw = (curY ? await storageGet(`khata:master_entries_${curY}`) : null) || await storageGet('khata:master_entries');
                 if (mastersRaw) {
                     const masterEntries = JSON.parse(mastersRaw) || [];
                     masterEntries.forEach(m => {
@@ -2042,7 +2043,8 @@
 
             // 1. Parse master entries ONCE
             try {
-                const mastersRaw = await storageGet('khata:master_entries');
+                const curY = getActiveYear();
+                const mastersRaw = (curY ? await storageGet(`khata:master_entries_${curY}`) : null) || await storageGet('khata:master_entries');
                 if (mastersRaw) {
                     const masterEntries = JSON.parse(mastersRaw) || [];
                     masterEntries.forEach(found => {

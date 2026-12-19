@@ -2005,9 +2005,11 @@
 
         // 2. Khata Book - All accounts (accounts + masters + daily names + khata:acc:*), Date-wise
         const khataRows = [];
-        const rawAccounts = parseVal(dataMap['khata:accounts']);
+        const yInfoObj = parseVal(dataMap['khata:active_year_info']);
+        const activeYId = (yInfoObj && yInfoObj.id) ? String(yInfoObj.id) : String(dataMap['khata:active_year'] || '');
+        const rawAccounts = parseVal((activeYId && dataMap[`khata:accounts_${activeYId}`]) || dataMap['khata:accounts']);
         const accounts = Array.isArray(rawAccounts) ? rawAccounts : [];
-        const rawMasters = parseVal(dataMap['khata:master_entries']);
+        const rawMasters = parseVal((activeYId && dataMap[`khata:master_entries_${activeYId}`]) || dataMap['khata:master_entries']);
         const mastersList = Array.isArray(rawMasters) ? rawMasters : [];
 
         const accountMap = new Map();

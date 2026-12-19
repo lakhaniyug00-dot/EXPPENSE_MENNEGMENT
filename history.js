@@ -304,30 +304,34 @@
                 }
                 try { syncChannel.postMessage({ type: 'day-updated', senderTab: window.TAB_ID }); } catch (e) { }
             }
-            else if (entry.source === 'worker_account') {
+            else if (entry.source === 'worker_account' || entry.source === 'worker_account_year') {
+                const ySuffix = p.yearId ? `_${p.yearId}` : '';
+                const wKey = (ySuffix && (entry.source === 'worker_account_year' || (await storageGet(`khata:workers${ySuffix}`)) !== null)) ? `khata:workers${ySuffix}` : 'khata:workers';
+                const mKey = (ySuffix && (entry.source === 'worker_account_year' || (await storageGet(`khata:master_entries${ySuffix}`)) !== null)) ? `khata:master_entries${ySuffix}` : 'khata:master_entries';
+                const aKey = (ySuffix && (entry.source === 'worker_account_year' || (await storageGet(`khata:accounts${ySuffix}`)) !== null)) ? `khata:accounts${ySuffix}` : 'khata:accounts';
                 if (p.workerName) {
-                    const rawW = await storageGet('khata:workers');
+                    const rawW = await storageGet(wKey);
                     const workers = rawW ? (typeof rawW === 'string' ? JSON.parse(rawW) : rawW) : [];
                     if (!workers.some(w => w && w.toLowerCase() === p.workerName.toLowerCase())) {
                         workers.push(p.workerName);
-                        await storageSet('khata:workers', JSON.stringify(workers));
+                        await storageSet(wKey, JSON.stringify(workers));
                     }
                 }
                 if (Array.isArray(p.masterEntries) && p.masterEntries.length) {
-                    const rawM = await storageGet('khata:master_entries');
+                    const rawM = await storageGet(mKey);
                     const mList = rawM ? (typeof rawM === 'string' ? JSON.parse(rawM) : rawM) : [];
                     p.masterEntries.forEach(me => {
                         if (!mList.some(x => x && x.id === me.id)) mList.push(me);
                     });
-                    await storageSet('khata:master_entries', JSON.stringify(mList));
+                    await storageSet(mKey, JSON.stringify(mList));
                 }
                 if (Array.isArray(p.accounts) && p.accounts.length) {
-                    const rawA = await storageGet('khata:accounts');
+                    const rawA = await storageGet(aKey);
                     const aList = rawA ? (typeof rawA === 'string' ? JSON.parse(rawA) : rawA) : [];
                     p.accounts.forEach(acc => {
                         if (!aList.some(x => x && x.id === acc.id)) aList.push(acc);
                     });
-                    await storageSet('khata:accounts', JSON.stringify(aList));
+                    await storageSet(aKey, JSON.stringify(aList));
                 }
                 if (p.accBuckets && typeof p.accBuckets === 'object') {
                     for (const k of Object.keys(p.accBuckets)) {
