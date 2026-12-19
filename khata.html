@@ -2213,12 +2213,15 @@
             }
         }
 
+        const BASE_DOC_TITLE = document.title || 'Khata Book · Aavak & Javak';
+
         async function openDetail(acc) {
             currentAccount = acc;
             $('accountsView').classList.add('hidden');
             $('detailView').classList.add('active');
             $('reportBtn').style.display = 'none';
             $('detailName').textContent = acc.name;
+            if (acc && acc.name) document.title = acc.name;
             renderLedger();
         }
 
@@ -2227,6 +2230,7 @@
             $('detailView').classList.remove('active');
             $('accountsView').classList.remove('hidden');
             $('reportBtn').style.display = '';
+            document.title = BASE_DOC_TITLE;
             // If cards are already present, do NOT wipe or re-render; list stays visible immediately
             if (!$('accountsGrid') || !$('accountsGrid').children.length || $('accountsGrid').children[0].classList.contains('loading-placeholder')) {
                 renderAccountsList();
@@ -2805,28 +2809,44 @@
         $('reportBtn').addEventListener('click', openReportModal);
         $('reportClose').addEventListener('click', closeReportModal);
         $('reportOverlay').addEventListener('click', e => { if (e.target === $('reportOverlay')) closeReportModal(); });
+        function getPrintKhataName() {
+            const name = (currentAccount && currentAccount.name) ? currentAccount.name.trim() : ($('detailName')?.textContent || '').trim();
+            return (name && name !== '—') ? name : BASE_DOC_TITLE;
+        }
         window.addEventListener('beforeprint', () => {
             if ($('reportOverlay') && $('reportOverlay').classList.contains('open')) {
                 document.body.classList.add('printing-report');
                 document.body.classList.remove('printing-detail');
+                document.title = 'Khata Book Report';
             } else if ($('detailView') && $('detailView').classList.contains('active')) {
                 document.body.classList.add('printing-detail');
                 document.body.classList.remove('printing-report');
+                document.title = getPrintKhataName();
             }
         });
         window.addEventListener('afterprint', () => {
             document.body.classList.remove('printing-report');
             document.body.classList.remove('printing-detail');
+            document.title = ($('detailView') && $('detailView').classList.contains('active') && currentAccount && currentAccount.name)
+                ? currentAccount.name
+                : BASE_DOC_TITLE;
         });
         $('reportPrintBtn').addEventListener('click', () => {
             document.body.classList.remove('printing-detail');
             document.body.classList.add('printing-report');
+            document.title = 'Khata Book Report';
             window.print();
-            setTimeout(() => document.body.classList.remove('printing-report'), 500);
+            setTimeout(() => {
+                document.body.classList.remove('printing-report');
+                document.title = ($('detailView') && $('detailView').classList.contains('active') && currentAccount && currentAccount.name)
+                    ? currentAccount.name
+                    : BASE_DOC_TITLE;
+            }, 500);
         });
         $('detailPrintBtn').addEventListener('click', () => {
             document.body.classList.remove('printing-report');
             document.body.classList.add('printing-detail');
+            document.title = getPrintKhataName();
             window.print();
             setTimeout(() => document.body.classList.remove('printing-detail'), 500);
         });
