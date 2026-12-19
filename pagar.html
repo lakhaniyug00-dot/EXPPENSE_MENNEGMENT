@@ -1670,6 +1670,7 @@
         let opCurrentPage = 1;
         let fixCurrentPage = 1;
         const SLIPS_PER_PAGE = 6;
+        const MAX_FIX_DAYS = 45;
         let allKhataWorkers = [];
         let fixKhataWorkers = [];
         let opKhataWorkers = [];
@@ -1735,7 +1736,7 @@
                             month: globalMonthLabel,
                             salary: slip.salary || 0,
                             salaryHistory: Array.isArray(slip.salaryHistory) ? slip.salaryHistory : [],
-                            days: slip.days !== undefined ? slip.days : 30,
+                            days: (slip.days !== undefined && slip.days !== '' && slip.days !== null) ? Math.min(MAX_FIX_DAYS, Math.max(0, Number(slip.days) || 0)) : 30,
                             upad: slip.upad || [],
                             duties: slip.name && fixWorkerDuties[slip.name] ? fixWorkerDuties[slip.name] : (slip.duties || [])
                         }));
@@ -2541,7 +2542,8 @@
 
         function calcFixSlip(slip, filter = fixDateFilter) {
             const hasWorker = slip.name && slip.name.trim() !== '' && !slip.name.startsWith('Fix Worker #');
-            const days = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
+            const rawDays = (slip.days === undefined || slip.days === '' || slip.days === null) ? 30 : Number(slip.days);
+            const days = isNaN(rawDays) ? 30 : Math.min(MAX_FIX_DAYS, Math.max(0, rawDays));
             let salary = 0, dailyRate = 0, basePay = 0, salaryDisplay = '₹0';
             if (hasWorker) {
                 const resolved = resolveFixSalaryForPeriod(slip, filter, days);
@@ -2901,7 +2903,7 @@
                                         <tr style="border-bottom:1px solid #ddd;background:#f9f9f2;">
                                             <td style="padding:4px 5px;font-size:11px;font-weight:700;color:#555;vertical-align:middle;">Fix Salary</td>
                                             <td style="text-align:center;padding:3px 2px;vertical-align:middle;width:62px;">
-                                                <input class="cell-edit no-print" type="number" style="width:54px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:800;padding:2px 2px;box-sizing:border-box;" value="${days}" oninput="updateFixDays(${sIdx}, this.value, false)" onchange="updateFixDays(${sIdx}, this.value, true)">
+                                                <input class="cell-edit no-print" type="number" min="0" max="45" step="any" style="width:54px;text-align:center;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:800;padding:2px 2px;box-sizing:border-box;" value="${days}" oninput="updateFixDays(${sIdx}, this.value, false, this)" onchange="updateFixDays(${sIdx}, this.value, true, this)">
                                                 <span class="only-print" style="display:none;padding:1px 4px;border:1px solid #d0c9b8;border-radius:4px;background:#FDF5E6;font-family:'JetBrains Mono',monospace;font-weight:800;font-size:11px;">${days}</span>
                                             </td>
                                             <td style="text-align:right;padding:4px 5px;font-size:12px;font-family:'JetBrains Mono',monospace;font-weight:700;white-space:nowrap;vertical-align:middle;">${rupee(dailyRate)}</td>
@@ -3091,8 +3093,24 @@
             fixSlipsData[idx].salaryHistory = [{ fromDate: '0000-01-01', amount: num }];
             saveStorage(true); renderFixSlips();
         }
-        function updateFixDays(idx, val, shouldRender = true) {
-            fixSlipsData[idx].days = parseFloat(val) || 30;
+        function updateFixDays(idx, val, shouldRender = true, inputEl = null) {
+            const rawStr = String(val ?? '').trim();
+            if (rawStr === '') {
+                if (!shouldRender) return;
+                fixSlipsData[idx].days = 30;
+                if (inputEl) inputEl.value = '30';
+                saveStorage(true);
+                renderFixSlips();
+                return;
+            }
+            let num = parseFloat(rawStr);
+            if (isNaN(num)) num = 30;
+            if (num < 0) num = 0;
+            if (num > MAX_FIX_DAYS) num = MAX_FIX_DAYS;
+            if (inputEl && Number(inputEl.value) !== num && (num === MAX_FIX_DAYS || num === 0)) {
+                inputEl.value = String(num);
+            }
+            fixSlipsData[idx].days = num;
             saveStorage(shouldRender);
             if (shouldRender) renderFixSlips();
         }
